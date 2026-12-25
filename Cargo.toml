@@ -12,8 +12,7 @@ publish = false
 jimisights-core = { path = "crates/jimisights-core" }
 vstd = { version = "=0.0.0-2026-12-20-0236", default-features = false }
 
-# Explicit lint policy for Rust 1.100.1. Review the inventory before upgrading Rust.
-# Unavailable entries are listed by the tools but gated on the stable channel.
+# Stable 1.100.1
 [workspace.lints.cargo]
 blanket_hint_mostly_unused = "deny"
 # The package deliberately points to the workspace README.

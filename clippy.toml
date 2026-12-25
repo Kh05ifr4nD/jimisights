@@ -1,5 +1,4 @@
-# Rust 1.100.1 / Clippy 0.1.100 strict configuration.
-# Values follow this version's documented defaults unless set here.
+# Stable 1.100.1
 absolute-paths-allowed-crates = []
 absolute-paths-max-segments = 3
 accept-comment-above-attributes = false
