@@ -90,11 +90,6 @@
               ;
           };
         };
-      systems = [
-        # keep-sorted start
-        "aarch64-darwin"
-        "x86_64-linux"
-        # keep-sorted end
-      ];
+      systems = [ "aarch64-darwin" ];
     };
 }

@@ -4,18 +4,9 @@
 #![expect(unsafe_code, reason = "C entry point, panic abort, and POSIX write FFI")]
 
 mod cli;
-#[cfg(target_os = "macos")]
 mod macos;
 
-#[cfg(target_os = "macos")]
 #[link(name = "System")]
-unsafe extern "C" {
-	fn abort() -> !;
-	fn write(fd: i32, buf: *const u8, count: usize) -> isize;
-}
-
-#[cfg(not(target_os = "macos"))]
-#[link(name = "c")]
 unsafe extern "C" {
 	fn abort() -> !;
 	fn write(fd: i32, buf: *const u8, count: usize) -> isize;
@@ -24,7 +15,7 @@ unsafe extern "C" {
 use core::ffi::{CStr, c_char};
 use core::panic::PanicInfo;
 
-use crate::cli::{CliAction, CliError, DriverConfig, help_bytes, parse_args};
+use crate::cli::{CliAction, CliError, help_bytes, parse_args};
 
 const EXIT_FAILURE: i32 = 1_i32;
 const EXIT_SUCCESS: i32 = 0_i32;
@@ -86,7 +77,15 @@ pub extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 
 			write_all(STDOUT_FD, VERSION_BYTES);
 			EXIT_SUCCESS
 		}
-		Ok(CliAction::Run(config)) => run_platform(config),
+		Ok(CliAction::Run(config)) => match macos::run(config) {
+			Ok(()) => EXIT_SUCCESS,
+			Err(msg) => {
+				write_stderr(b"jimisights: ");
+				write_stderr(msg);
+				write_stderr(b"\n");
+				EXIT_FAILURE
+			}
+		},
 		Err(err) => {
 			report_cli_error(err);
 			EXIT_FAILURE
@@ -120,25 +119,6 @@ fn report_cli_error(err: CliError<'_>) {
 		}
 	}
 	write_stderr(b"\n");
-}
-
-#[cfg(target_os = "macos")]
-fn run_platform(config: DriverConfig) -> i32 {
-	match macos::run(config) {
-		Ok(()) => EXIT_SUCCESS,
-		Err(msg) => {
-			write_stderr(b"jimisights: ");
-			write_stderr(msg);
-			write_stderr(b"\n");
-			EXIT_FAILURE
-		}
-	}
-}
-
-#[cfg(not(target_os = "macos"))]
-fn run_platform(_config: DriverConfig) -> i32 {
-	write_stderr(b"jimisights: macOS IOKit runtime is only available on Darwin\n");
-	EXIT_FAILURE
 }
 
 fn write_all(fd: i32, mut bytes: &[u8]) {

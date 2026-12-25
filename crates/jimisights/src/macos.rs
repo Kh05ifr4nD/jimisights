@@ -1,5 +1,4 @@
 //! Thin `#![no_std]` `macOS` FFI shell bridging `IOKit`, `CoreGraphics`, and `ApplicationServices`.
-#![cfg(target_os = "macos")]
 #![expect(unsafe_code, reason = "Direct C FFI calls into macOS system frameworks")]
 
 #[link(name = "ApplicationServices", kind = "framework")]
