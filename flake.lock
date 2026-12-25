@@ -1,5 +1,37 @@
 {
   "nodes": {
+    "coolheaded": {
+      "inputs": {
+        "flakeParts": [
+          "flake-parts"
+        ],
+        "gitHooksNix": [
+          "git-hooks-nix"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "pyprojectBuildSystems": [],
+        "pyprojectNix": [],
+        "treefmtNix": [
+          "treefmt-nix"
+        ],
+        "uv2nix": []
+      },
+      "locked": {
+        "lastModified": 1798219272,
+        "narHash": "sha256-rjoTbuEUSkHpHcwwJmg/61uP/iVtWvkAWvyvgCwhC6Q=",
+        "owner": "Kh05ifr4nD",
+        "repo": "coolheaded",
+        "rev": "7f6da3f956717a7018dcf7f2de86691ea4d3a285",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Kh05ifr4nD",
+        "repo": "coolheaded",
+        "type": "github"
+      }
+    },
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": [
@@ -59,6 +91,7 @@
     },
     "root": {
       "inputs": {
+        "coolheaded": "coolheaded",
         "flake-parts": "flake-parts",
         "git-hooks-nix": "git-hooks-nix",
         "nixpkgs": "nixpkgs",

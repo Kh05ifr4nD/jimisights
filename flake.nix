@@ -2,6 +2,18 @@
   description = "";
 
   inputs = {
+    coolheaded = {
+      inputs = {
+        flakeParts.follows = "flake-parts";
+        gitHooksNix.follows = "git-hooks-nix";
+        nixpkgs.follows = "nixpkgs";
+        pyprojectBuildSystems.follows = "";
+        pyprojectNix.follows = "";
+        treefmtNix.follows = "treefmt-nix";
+        uv2nix.follows = "";
+      };
+      url = "github:Kh05ifr4nD/coolheaded";
+    };
     flake-parts = {
       inputs.nixpkgs-lib.follows = "nixpkgs";
       url = "github:hercules-ci/flake-parts";
@@ -33,7 +45,6 @@
         ./flake/hooks.nix
         ./flake/packages.nix
         ./flake/treefmt.nix
-        ./flake/verus.nix
         inputs.git-hooks-nix.flakeModule
         inputs.treefmt-nix.flakeModule
       ];
@@ -42,8 +53,11 @@
         { system, ... }:
         let
           pkgs = import inputs.nixpkgs {
-            overlays = [ inputs.rust-overlay.overlays.default ];
             inherit system;
+            overlays = [
+              inputs.coolheaded.overlays.default
+              inputs.rust-overlay.overlays.default
+            ];
           };
           fs = pkgs.lib.fileset;
           cargoPackage = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package;
@@ -81,6 +95,8 @@
             ];
             root = ./.;
           };
+          verus = pkgs.coolheaded.verus.override { inherit rustToolchain; };
+          verusfmt = pkgs.coolheaded.verusfmt.override { rustfmt = rustToolchain; };
         in
         {
           _module.args = {
@@ -90,6 +106,8 @@
               pkgs
               rustSrc
               rustToolchain
+              verus
+              verusfmt
               workspaceEdition
               ;
           };
