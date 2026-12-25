@@ -11,6 +11,7 @@
         # keep-sorted start block=yes
         default = config.packages.jimisights;
         jimisights = rustPlatform.buildRustPackage {
+          auditable = false;
           cargoLock.lockFile = ../Cargo.lock;
           doCheck = false;
           meta.mainProgram = "jimisights";

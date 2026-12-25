@@ -1,4 +1,5 @@
 //! Verified HID protocol, display geometry, and pointer state machine for Jimisights.
+#![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(
 	verus_keep_ghost,

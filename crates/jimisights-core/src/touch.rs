@@ -151,6 +151,35 @@ impl StateMachine {
         self.spec_press() is Idle
     }
 
+    /// Returns whether stepping `report` will inspect `now_ms` (press/release edges only).
+    #[must_use]
+    pub const fn needs_timestamp(&self, report: TouchReport) -> (needed: bool)
+        ensures
+            needed == match report {
+                TouchReport::FocusUnderCursor { .. } => false,
+                TouchReport::Pointer { button, .. } => {
+                    match (self.spec_press(), button) {
+                        (PressState::Idle, TouchButton::Primary | TouchButton::Secondary)
+                        | (PressState::Pressed { .. }, TouchButton::Released) => true,
+                        _ => false,
+                    }
+                },
+            },
+    {
+        match report {
+            TouchReport::FocusUnderCursor { .. } => false,
+            TouchReport::Pointer { button, .. } => {
+                matches!(
+                    (self.press, button),
+                    (PressState::Idle, TouchButton::Primary | TouchButton::Secondary) | (
+                        PressState::Pressed { .. },
+                        TouchButton::Released,
+                    )
+                )
+            },
+        }
+    }
+
     /// Creates a fresh state machine in the `Idle` state.
     #[must_use]
     pub const fn new() -> (machine: Self)

@@ -1,4 +1,4 @@
-//! Thin `macOS` FFI shell bridging `IOKit` HID, `CoreGraphics`, and `ApplicationServices`.
+//! Thin `#![no_std]` `macOS` FFI shell bridging `IOKit`, `CoreGraphics`, and `ApplicationServices`.
 #![cfg(target_os = "macos")]
 #![expect(unsafe_code, reason = "Direct C FFI calls into macOS system frameworks")]
 
@@ -110,16 +110,17 @@ unsafe extern "C" {
 	fn IOHIDManagerSetDeviceMatching(manager: IoHidManagerRef, matching: CfDictionaryRef);
 }
 
+#[link(name = "System")]
 unsafe extern "C" {
+	fn mach_continuous_time() -> u64;
+	fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
 	fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
 }
 
-use std::ffi::c_void;
-use std::io::{self, Write as _};
-use std::ptr;
-use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use core::ffi::c_void;
+use core::ptr;
+use core::slice;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use jimisights_core::geometry::{DisplayRect, DisplayTopology, ScreenPoint, map_touch_point};
 use jimisights_core::protocol::{
@@ -130,6 +131,7 @@ use jimisights_core::protocol::{
 use jimisights_core::touch::{MouseButton, PointerAction, StateMachine};
 
 use crate::cli::DriverConfig;
+use crate::write_stderr;
 
 const CF_NUMBER_SINT32_TYPE: isize = 3_isize;
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100_u32;
@@ -151,6 +153,7 @@ const CG_WINDOW_LIST_EXCLUDE_DESKTOP: u32 = 16_u32;
 const CG_WINDOW_LIST_ON_SCREEN_ONLY: u32 = 1_u32;
 const IO_HID_REPORT_TYPE_FEATURE: u32 = 2_u32;
 const MAX_ONLINE_DISPLAYS: usize = 16_usize;
+const NS_PER_MS: u64 = 1_000_000_u64;
 const POSIX_SIGINT: i32 = 2_i32;
 const POSIX_SIGTERM: i32 = 15_i32;
 
@@ -239,10 +242,12 @@ struct DriverState {
 	topology: Option<DisplayTopology>,
 	rotation: Rotation,
 	device: IoHidDeviceRef,
+	event_source: Option<CfOwned>,
 	trusted: bool,
 	report_buf: [u8; GESTURE_REPORT_LEN],
 	touch: StateMachine,
-	start_instant: Instant,
+	time_numer: u64,
+	time_denom_ms: u64,
 }
 
 impl DriverState {
@@ -254,13 +259,22 @@ impl DriverState {
 		let mode = if self.trusted {
 			InputMode::MacTouch
 		} else {
-			log_err("accessibility permission not granted; running in standard HID fallback mode");
+			write_stderr(
+				b"jimisights: accessibility permission not granted; running in standard HID fallback mode\n",
+			);
 			InputMode::StandardHid
 		};
 		send_mode_report(self.device, mode);
 		let mut params = self.config.gesture;
 		params.rotation = self.rotation;
 		send_gesture_report(self.device, params);
+	}
+
+	fn event_source_ptr(&self) -> CgEventSourceRef {
+		self
+			.event_source
+			.as_ref()
+			.map_or(ptr::null_mut(), |owned| owned.as_ptr().cast_mut())
 	}
 
 	fn handle_input_report(&mut self, report: &[u8]) {
@@ -275,21 +289,51 @@ impl DriverState {
 			| TouchReport::Pointer { raw_x, raw_y, .. } => (raw_x, raw_y),
 		};
 		let point = map_touch_point(topology, raw_x, raw_y);
-		let now_ms = u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
+		let now_ms = if self.touch.needs_timestamp(decoded) {
+			self.monotonic_ms()
+		} else {
+			0_u64
+		};
 		let action = self.touch.step(decoded, point, now_ms);
-		dispatch_pointer_action(action);
+		dispatch_pointer_action(self.event_source_ptr(), action);
+	}
+
+	fn monotonic_ms(&self) -> u64 {
+		// SAFETY: Reads monotonic Apple Silicon hardware counter via libSystem.
+		let ticks = unsafe { mach_continuous_time() };
+		let denom = u128::from(self.time_denom_ms);
+		let scaled = u128::from(ticks)
+			.saturating_mul(u128::from(self.time_numer))
+			.checked_div(denom)
+			.unwrap_or(0_u128);
+		u64::try_from(scaled).unwrap_or(u64::MAX)
 	}
 
 	fn new(config: DriverConfig) -> Self {
+		// SAFETY: Allocates one reusable CGEventSourceRef for the process lifetime.
+		let source_raw = unsafe { CGEventSourceCreate(CG_EVENT_SOURCE_HID_SYSTEM_STATE) };
+		let mut timebase = MachTimebaseInfo {
+			numer: 1_u32,
+			denom: 1_u32,
+		};
+		// SAFETY: Populates Apple timebase numerator and denominator.
+		let tb_status = unsafe { mach_timebase_info(&raw mut timebase) };
+		let (numer, denom) = if tb_status == 0_i32 && timebase.denom > 0_u32 {
+			(u64::from(timebase.numer), u64::from(timebase.denom))
+		} else {
+			(1_u64, 1_u64)
+		};
 		Self {
 			config,
 			topology: None,
 			rotation: Rotation::Deg0,
 			device: ptr::null_mut(),
+			event_source: CfOwned::new(source_raw.cast_const()),
 			trusted: is_accessibility_trusted(),
 			report_buf: [0_u8; GESTURE_REPORT_LEN],
 			touch: StateMachine::new(),
-			start_instant: Instant::now(),
+			time_numer: numer,
+			time_denom_ms: denom.saturating_mul(NS_PER_MS),
 		}
 	}
 
@@ -307,7 +351,7 @@ impl DriverState {
 
 	fn release_held_button(&mut self) {
 		let action = self.touch.reset_on_disconnect();
-		dispatch_pointer_action(action);
+		dispatch_pointer_action(self.event_source_ptr(), action);
 	}
 }
 
@@ -316,6 +360,12 @@ type IoHidDeviceRef = *mut c_void;
 type IoHidManagerRef = *mut c_void;
 type IoHidReportCallback =
 	unsafe extern "C" fn(*mut c_void, i32, *mut c_void, u32, u32, *mut u8, isize);
+
+#[repr(C)]
+struct MachTimebaseInfo {
+	numer: u32,
+	denom: u32,
+}
 
 fn cf_number_i32(val: i32) -> Option<CfOwned> {
 	// SAFETY: Passes stack pointer to `val` matching `CF_NUMBER_SINT32_TYPE`.
@@ -329,13 +379,13 @@ fn cf_number_i32(val: i32) -> Option<CfOwned> {
 	CfOwned::new(raw)
 }
 
-fn cf_string(text: &str) -> Option<CfOwned> {
-	let len = isize::try_from(text.len()).ok()?;
+fn cf_string(bytes: &[u8]) -> Option<CfOwned> {
+	let len = isize::try_from(bytes.len()).ok()?;
 	// SAFETY: Copies UTF-8 bytes into an owned CoreFoundation string.
 	let raw = unsafe {
 		CFStringCreateWithBytes(
 			kCFAllocatorDefault,
-			text.as_ptr(),
+			bytes.as_ptr(),
 			len,
 			CF_STRING_ENCODING_UTF8,
 			0_u8,
@@ -354,35 +404,17 @@ fn cg_rect_to_display_rect(rect: CgRect) -> Option<DisplayRect> {
 	{
 		return None;
 	}
-	#[expect(
-		clippy::cast_possible_truncation,
-		reason = "Range-checked immediately by DisplayRect::try_new"
-	)]
-	let origin_x = rect.origin.horiz.round() as i32;
-	#[expect(
-		clippy::cast_possible_truncation,
-		reason = "Range-checked immediately by DisplayRect::try_new"
-	)]
-	let origin_y = rect.origin.vert.round() as i32;
-	#[expect(
-		clippy::cast_possible_truncation,
-		clippy::cast_sign_loss,
-		reason = "Non-negative finite check above and upper-bound checked by DisplayRect::try_new"
-	)]
-	let width = rect.size.width.round() as u32;
-	#[expect(
-		clippy::cast_possible_truncation,
-		clippy::cast_sign_loss,
-		reason = "Non-negative finite check above and upper-bound checked by DisplayRect::try_new"
-	)]
-	let height = rect.size.height.round() as u32;
+	let origin_x = round_f64_to_i32(rect.origin.horiz);
+	let origin_y = round_f64_to_i32(rect.origin.vert);
+	let width = round_f64_to_u32(rect.size.width);
+	let height = round_f64_to_u32(rect.size.height);
 	DisplayRect::try_new(origin_x, origin_y, width, height)
 }
 
 fn create_matching_dict() -> Option<CfOwned> {
-	let vendor_key = cf_string("VendorID")?;
-	let product_key = cf_string("ProductID")?;
-	let usage_key = cf_string("PrimaryUsagePage")?;
+	let vendor_key = cf_string(b"VendorID")?;
+	let product_key = cf_string(b"ProductID")?;
+	let usage_key = cf_string(b"PrimaryUsagePage")?;
 	let vendor_val = cf_number_i32(i32::from(VENDOR_ID))?;
 	let product_val = cf_number_i32(i32::from(PRODUCT_ID))?;
 	let usage_val = cf_number_i32(i32::from(DIGITIZER_USAGE_PAGE))?;
@@ -403,12 +435,19 @@ fn create_matching_dict() -> Option<CfOwned> {
 	CfOwned::new(dict)
 }
 
-fn dispatch_pointer_action(action: PointerAction) {
+fn dispatch_pointer_action(source: CgEventSourceRef, action: PointerAction) {
 	match action {
 		PointerAction::None => {}
 		PointerAction::FocusWindow { point } => focus_window_under(point),
 		PointerAction::MouseMoved { point } => {
-			post_mouse_event(CG_EVENT_MOUSE_MOVED, CG_MOUSE_BUTTON_LEFT, point, 0_u8, 0.0_f64);
+			post_mouse_event(
+				source,
+				CG_EVENT_MOUSE_MOVED,
+				CG_MOUSE_BUTTON_LEFT,
+				point,
+				0_u8,
+				0.0_f64,
+			);
 		}
 		PointerAction::ButtonDown {
 			button,
@@ -419,7 +458,7 @@ fn dispatch_pointer_action(action: PointerAction) {
 				MouseButton::Left => (CG_EVENT_LEFT_MOUSE_DOWN, CG_MOUSE_BUTTON_LEFT),
 				MouseButton::Right => (CG_EVENT_RIGHT_MOUSE_DOWN, CG_MOUSE_BUTTON_RIGHT),
 			};
-			post_mouse_event(event_type, cg_button, point, click_count, 1.0_f64);
+			post_mouse_event(source, event_type, cg_button, point, click_count, 1.0_f64);
 		}
 		PointerAction::ButtonDragged {
 			button,
@@ -430,7 +469,7 @@ fn dispatch_pointer_action(action: PointerAction) {
 				MouseButton::Left => (CG_EVENT_LEFT_MOUSE_DRAGGED, CG_MOUSE_BUTTON_LEFT),
 				MouseButton::Right => (CG_EVENT_RIGHT_MOUSE_DRAGGED, CG_MOUSE_BUTTON_RIGHT),
 			};
-			post_mouse_event(event_type, cg_button, point, click_count, 1.0_f64);
+			post_mouse_event(source, event_type, cg_button, point, click_count, 1.0_f64);
 		}
 		PointerAction::ButtonUp {
 			button,
@@ -441,7 +480,7 @@ fn dispatch_pointer_action(action: PointerAction) {
 				MouseButton::Left => (CG_EVENT_LEFT_MOUSE_UP, CG_MOUSE_BUTTON_LEFT),
 				MouseButton::Right => (CG_EVENT_RIGHT_MOUSE_UP, CG_MOUSE_BUTTON_RIGHT),
 			};
-			post_mouse_event(event_type, cg_button, point, click_count, 0.0_f64);
+			post_mouse_event(source, event_type, cg_button, point, click_count, 0.0_f64);
 		}
 	}
 }
@@ -487,6 +526,8 @@ fn find_touch_display(vendor_id: u32, model_id: u32) -> Option<CgDirectDisplayId
 	external_candidate
 }
 
+#[cold]
+#[inline(never)]
 fn focus_window_under(point: ScreenPoint) {
 	let options = CG_WINDOW_LIST_ON_SCREEN_ONLY | CG_WINDOW_LIST_EXCLUDE_DESKTOP;
 	// SAFETY: Returns an owned CFArray of window info dictionaries.
@@ -494,7 +535,7 @@ fn focus_window_under(point: ScreenPoint) {
 	let Some(list) = CfOwned::new(list_raw) else {
 		return;
 	};
-	let Some(ax_frontmost) = cf_string("AXFrontmost") else {
+	let Some(ax_frontmost) = cf_string(b"AXFrontmost") else {
 		return;
 	};
 	// SAFETY: Reads array length of valid CFArray.
@@ -534,18 +575,13 @@ fn is_accessibility_trusted() -> bool {
 	unsafe { AXIsProcessTrusted() != 0_u8 }
 }
 
-fn log_err(message: &str) {
-	let mut stderr = io::stderr().lock();
-	if writeln!(stderr, "jimisights: {message}").is_err() {}
-}
-
 unsafe extern "C" fn on_device_matched(
 	context: *mut c_void, _result: i32, _sender: *mut c_void, device: IoHidDeviceRef,
 ) {
 	if context.is_null() || device.is_null() {
 		return;
 	}
-	// SAFETY: `context` points to the live `Box<DriverState>` owned by `run`.
+	// SAFETY: `context` points to the live stack `DriverState` inside `run`.
 	let state = unsafe { &mut *context.cast::<DriverState>() };
 	state.device = device;
 	state.refresh_display_topology();
@@ -568,7 +604,7 @@ unsafe extern "C" fn on_device_removed(
 	if context.is_null() {
 		return;
 	}
-	// SAFETY: `context` points to the live `Box<DriverState>` owned by `run`.
+	// SAFETY: `context` points to the live stack `DriverState` inside `run`.
 	let state = unsafe { &mut *context.cast::<DriverState>() };
 	if state.device == device {
 		state.device = ptr::null_mut();
@@ -582,7 +618,7 @@ unsafe extern "C" fn on_display_reconfigured(
 	if user_info.is_null() || (flags & CG_DISPLAY_BEGIN_CONFIG_FLAG) != 0_u32 {
 		return;
 	}
-	// SAFETY: `user_info` points to the live `Box<DriverState>` owned by `run`.
+	// SAFETY: `user_info` points to the live stack `DriverState` inside `run`.
 	let state = unsafe { &mut *user_info.cast::<DriverState>() };
 	state.refresh_display_topology();
 }
@@ -598,7 +634,7 @@ unsafe extern "C" fn on_housekeeping_tick(_timer: CfRunLoopTimerRef, info: *mut 
 	if info.is_null() {
 		return;
 	}
-	// SAFETY: `info` points to the live `Box<DriverState>` owned by `run`.
+	// SAFETY: `info` points to the live stack `DriverState` inside `run`.
 	let state = unsafe { &mut *info.cast::<DriverState>() };
 	let now_trusted = is_accessibility_trusted();
 	if now_trusted != state.trusted {
@@ -616,7 +652,7 @@ unsafe extern "C" fn on_input_report(
 	let Ok(len) = usize::try_from(report_length) else {
 		return;
 	};
-	// SAFETY: `context` points to the live `DriverState` owned by `run`.
+	// SAFETY: `context` points to the live stack `DriverState` inside `run`.
 	let state = unsafe { &mut *context.cast::<DriverState>() };
 	// SAFETY: `report` points to `len` valid input bytes provided by IOKit for this callback.
 	let bytes = unsafe { slice::from_raw_parts(report.cast_const(), len) };
@@ -624,21 +660,15 @@ unsafe extern "C" fn on_input_report(
 }
 
 fn post_mouse_event(
-	event_type: u32, button: u32, point: ScreenPoint, click_count: u8, pressure: f64,
+	source: CgEventSourceRef, event_type: u32, button: u32, point: ScreenPoint, click_count: u8,
+	pressure: f64,
 ) {
-	// SAFETY: Creates an owned CGEventSourceRef.
-	let source_raw = unsafe { CGEventSourceCreate(CG_EVENT_SOURCE_HID_SYSTEM_STATE) };
-	let Some(source) = CfOwned::new(source_raw.cast_const()) else {
-		return;
-	};
 	let cg_point = CgPoint {
 		horiz: f64::from(point.horiz),
 		vert: f64::from(point.vert),
 	};
-	// SAFETY: `source` is a valid CGEventSourceRef.
-	let event_raw = unsafe {
-		CGEventCreateMouseEvent(source.as_ptr().cast_mut(), event_type, cg_point, button)
-	};
+	// SAFETY: `source` is either a live cached CGEventSourceRef or null (accepted by CoreGraphics).
+	let event_raw = unsafe { CGEventCreateMouseEvent(source, event_type, cg_point, button) };
 	let Some(event) = CfOwned::new(event_raw.cast_const()) else {
 		return;
 	};
@@ -679,12 +709,8 @@ fn query_display_topology(
 	// SAFETY: Queries main display bounds in global coordinates.
 	let main_bounds = unsafe { CGDisplayBounds(main_id) };
 
-	#[expect(
-		clippy::cast_possible_truncation,
-		reason = "CGDisplayRotation returns 0.0, 90.0, 180.0, or 270.0"
-	)]
 	let rotation = if rotation_deg.is_finite() {
-		Rotation::from_degrees(rotation_deg.round() as i32)
+		Rotation::from_degrees(round_f64_to_i32(rotation_deg))
 	} else {
 		Rotation::Deg0
 	};
@@ -696,12 +722,12 @@ fn query_display_topology(
 		let (native_w, native_h) =
 			query_native_dimensions(touch_id).unwrap_or((main_rect.width, main_rect.height));
 		return (
-			Some(DisplayTopology::Mirrored {
+			Some(DisplayTopology::mirrored(
 				main_rect,
-				touch_native_width: native_w,
-				touch_native_height: native_h,
+				native_w,
+				native_h,
 				rotation,
-			}),
+			)),
 			rotation,
 		);
 	}
@@ -743,39 +769,60 @@ fn query_native_dimensions(display_id: CgDirectDisplayId) -> Option<(u32, u32)> 
 	Some((rect.width, rect.height))
 }
 
+#[expect(
+	clippy::cast_possible_truncation,
+	reason = "Caller verifies finite display coordinates bounded by DisplayRect::try_new"
+)]
+const fn round_f64_to_i32(val: f64) -> i32 {
+	if val >= 0.0_f64 {
+		(val + 0.5_f64) as i32
+	} else {
+		(val - 0.5_f64) as i32
+	}
+}
+
+#[expect(
+	clippy::cast_possible_truncation,
+	clippy::cast_sign_loss,
+	reason = "Caller verifies finite non-negative display span bounded by DisplayRect::try_new"
+)]
+const fn round_f64_to_u32(val: f64) -> u32 {
+	(val + 0.5_f64) as u32
+}
+
 /// Runs the headless `macOS` HID touch driver until terminated by `SIGINT` or `SIGTERM`.
 ///
 /// # Errors
 ///
-/// Returns an error message if `IOKit` HID initialization fails.
-pub(crate) fn run(config: DriverConfig) -> Result<(), String> {
+/// Returns a static diagnostic byte slice if `IOKit` HID initialization fails.
+pub(crate) fn run(config: DriverConfig) -> Result<(), &'static [u8]> {
 	STOP_REQUESTED.store(false, Ordering::Relaxed);
 	// SAFETY: `handle_signal` only executes an async-signal-safe atomic store.
 	let _prev_int = unsafe { signal(POSIX_SIGINT, handle_signal) };
 	// SAFETY: `handle_signal` only executes an async-signal-safe atomic store.
 	let _prev_term = unsafe { signal(POSIX_SIGTERM, handle_signal) };
 
-	let mut state = Box::new(DriverState::new(config));
+	let mut state = DriverState::new(config);
 	state.refresh_display_topology();
-	let state_ptr = ptr::from_mut(&mut *state).cast::<c_void>();
+	let state_ptr = (&raw mut state).cast::<c_void>();
 
 	// SAFETY: Allocates an IOHIDManager using the default CoreFoundation allocator.
 	let manager = unsafe { IOHIDManagerCreate(kCFAllocatorDefault, 0_u32) };
 	if manager.is_null() {
-		return Err("IOHIDManagerCreate returned null".to_owned());
+		return Err(b"IOHIDManagerCreate returned null");
 	}
 	let Some(_manager_guard) = CfOwned::new(manager.cast_const()) else {
-		return Err("IOHIDManagerCreate returned null".to_owned());
+		return Err(b"IOHIDManagerCreate returned null");
 	};
 
-	let matching = create_matching_dict()
-		.ok_or_else(|| "failed to build HID matching dictionary".to_owned())?;
+	let matching =
+		create_matching_dict().ok_or(b"failed to build HID matching dictionary".as_slice())?;
 
 	// SAFETY: Applies the valid matching CFDictionary to `manager`.
 	unsafe { IOHIDManagerSetDeviceMatching(manager, matching.as_ptr()) };
-	// SAFETY: Registers device match callback with live `state_ptr`.
+	// SAFETY: Registers device match callback with live stack `state_ptr`.
 	unsafe { IOHIDManagerRegisterDeviceMatchingCallback(manager, on_device_matched, state_ptr) };
-	// SAFETY: Registers device removal callback with live `state_ptr`.
+	// SAFETY: Registers device removal callback with live stack `state_ptr`.
 	unsafe { IOHIDManagerRegisterDeviceRemovalCallback(manager, on_device_removed, state_ptr) };
 	// SAFETY: Retrieves current thread run loop.
 	let run_loop = unsafe { CFRunLoopGetCurrent() };
@@ -785,9 +832,7 @@ pub(crate) fn run(config: DriverConfig) -> Result<(), String> {
 	// SAFETY: Opens the configured HID manager.
 	let open_status = unsafe { IOHIDManagerOpen(manager, 0_u32) };
 	if open_status != 0_i32 {
-		return Err(format!(
-			"IOHIDManagerOpen failed with IOReturn {open_status:#X}"
-		));
+		return Err(b"IOHIDManagerOpen failed");
 	}
 
 	// SAFETY: Registers display reconfiguration callback for live geometry/rotation updates.
@@ -824,13 +869,13 @@ pub(crate) fn run(config: DriverConfig) -> Result<(), String> {
 	unsafe { CFRunLoopRun() };
 
 	if !timer.is_null() {
-		// SAFETY: Invalidates the timer before dropping `state`.
+		// SAFETY: Invalidates the timer before `state` leaves scope.
 		unsafe { CFRunLoopTimerInvalidate(timer) };
 	}
 	drop(timer_guard);
 
 	if reconfig_registered {
-		// SAFETY: Unregisters the display reconfiguration callback before freeing `state`.
+		// SAFETY: Unregisters the display reconfiguration callback before `state` leaves scope.
 		let _remove_status =
 			unsafe { CGDisplayRemoveReconfigurationCallback(on_display_reconfigured, state_ptr) };
 	}
@@ -857,9 +902,7 @@ fn send_gesture_report(device: IoHidDeviceRef, params: GestureParams) {
 		)
 	};
 	if status != 0_i32 {
-		log_err(&format!(
-			"failed to send gesture parameters: IOReturn {status:#X}"
-		));
+		write_stderr(b"jimisights: failed to send gesture parameters\n");
 	}
 }
 
@@ -876,7 +919,7 @@ fn send_mode_report(device: IoHidDeviceRef, mode: InputMode) {
 		)
 	};
 	if status != 0_i32 {
-		log_err(&format!("failed to switch input mode: IOReturn {status:#X}"));
+		write_stderr(b"jimisights: failed to switch input mode\n");
 	}
 }
 

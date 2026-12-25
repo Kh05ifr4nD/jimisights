@@ -8,6 +8,11 @@ publish.workspace = true
 [package.metadata.verus]
 verify = true
 
+[lib]
+bench = false
+doctest = false
+test = false
+
 [dependencies]
 vstd.workspace = true
 
