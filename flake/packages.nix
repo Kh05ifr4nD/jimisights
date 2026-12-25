@@ -2,6 +2,7 @@
   perSystem =
     {
       config,
+      lib,
       rustPlatform,
       rustSrc,
       workspaceVersion,
@@ -14,7 +15,10 @@
           auditable = false;
           cargoLock.lockFile = ../Cargo.lock;
           doCheck = false;
-          meta.mainProgram = "jimisights";
+          meta = {
+            license = lib.licenses.agpl3Plus;
+            mainProgram = "jimisights";
+          };
           pname = "jimisights";
           src = rustSrc;
           version = workspaceVersion;

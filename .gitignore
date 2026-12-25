@@ -3,7 +3,6 @@
 /.codegraph/
 /.direnv/
 /.pre-commit-config.yaml
-/.rumdl_cache/
 /.zvec-grep/
 /result
 /result-*

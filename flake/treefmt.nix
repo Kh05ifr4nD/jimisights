@@ -30,7 +30,6 @@
         flakeCheck = false;
         programs = {
           # keep-sorted start block=yes
-          "rumdl-format".enable = true;
           deadnix.enable = true;
           keep-sorted.enable = true;
           nixfmt = {
@@ -67,8 +66,9 @@
             "*.patch"
             ".build*/**"
             ".pre-commit-config.yaml"
-            ".rumdl_cache/**"
             "Cargo.lock"
+            "LICENSE"
+            "README.md"
             "flake.lock"
             "target/**"
             # keep-sorted end

@@ -7,7 +7,6 @@
         "^Cargo\\.lock$"
         "^\\.build"
         "^\\.pre-commit-config\\.yaml$"
-        "^\\.rumdl_cache/"
         "^flake\\.lock$"
         "^target/"
         # keep-sorted end
@@ -33,7 +32,6 @@
         };
         check-merge-conflicts.enable = true;
         end-of-file-fixer.enable = true;
-        rumdl.enable = true;
         source-max-lines = {
           args = [
             "ENDFILE { if (FNR > 1024) { printf \"%s: %d lines (limit 1024)\\n\", FILENAME, FNR; rc = 1 } } END { exit rc }"
