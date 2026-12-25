@@ -11,5 +11,6 @@
 )]
 
 pub mod geometry;
+pub mod pointer;
 pub mod protocol;
-pub mod touch;
+pub mod selection;

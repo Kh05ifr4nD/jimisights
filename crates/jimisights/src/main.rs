@@ -1,13 +1,14 @@
 //! Zero-`std` headless `macOS` touch driver for `WingCool` displays.
 #![no_std]
 #![no_main]
-#![expect(unsafe_code, reason = "C entry point, panic abort, and POSIX write FFI")]
 
 mod cli;
 mod macos;
 
+#[expect(unsafe_code, reason = "Direct libSystem abort, errno, and write FFI")]
 #[link(name = "System")]
 unsafe extern "C" {
+	fn __error() -> *mut i32;
 	fn abort() -> !;
 	fn write(fd: i32, buf: *const u8, count: usize) -> isize;
 }
@@ -15,8 +16,9 @@ unsafe extern "C" {
 use core::ffi::{CStr, c_char};
 use core::panic::PanicInfo;
 
-use crate::cli::{CliAction, CliError, help_bytes, parse_args};
+use crate::cli::{Action, Error, help_bytes, parse_args};
 
+const EINTR: i32 = 4_i32;
 const EXIT_FAILURE: i32 = 1_i32;
 const EXIT_SUCCESS: i32 = 0_i32;
 const STDERR_FD: i32 = 2_i32;
@@ -47,6 +49,7 @@ impl ArgvIter {
 impl Iterator for ArgvIter {
 	type Item = &'static [u8];
 
+	#[expect(unsafe_code, reason = "Reads C runtime argv string pointers")]
 	fn next(&mut self) -> Option<Self::Item> {
 		if self.index >= self.count {
 			return None;
@@ -65,19 +68,34 @@ impl Iterator for ArgvIter {
 	}
 }
 
+#[expect(
+	unsafe_code,
+	reason = "Reads thread-local Darwin errno via libSystem __error"
+)]
+fn last_errno() -> i32 {
+	// SAFETY: `__error` returns a thread-local pointer to `errno` in libSystem.
+	let ptr = unsafe { __error() };
+	if ptr.is_null() {
+		return 0_i32;
+	}
+	// SAFETY: Non-null pointer returned by `__error` is valid and aligned for `i32`.
+	unsafe { *ptr }
+}
+
 /// Process entry point invoked directly by the platform C runtime.
 #[unsafe(no_mangle)]
+#[expect(unsafe_code, reason = "Exports C runtime main entry symbol")]
 pub extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 {
 	match parse_args(ArgvIter::new(arg_count, arg_values)) {
-		Ok(CliAction::ShowHelp) => {
+		Ok(Action::ShowHelp) => {
 			write_all(STDOUT_FD, help_bytes());
 			EXIT_SUCCESS
 		}
-		Ok(CliAction::ShowVersion) => {
+		Ok(Action::ShowVersion) => {
 			write_all(STDOUT_FD, VERSION_BYTES);
 			EXIT_SUCCESS
 		}
-		Ok(CliAction::Run(config)) => match macos::run(config) {
+		Ok(Action::Run(config)) => match macos::run(config) {
 			Ok(()) => EXIT_SUCCESS,
 			Err(msg) => {
 				write_stderr(b"jimisights: ");
@@ -94,25 +112,28 @@ pub extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 
 }
 
 #[panic_handler]
+#[expect(unsafe_code, reason = "Aborts immediately without unwinding")]
 fn panic_handler(_info: &PanicInfo<'_>) -> ! {
 	// SAFETY: Terminates immediately without unwinding or formatting machinery.
 	unsafe { abort() }
 }
 
-fn report_cli_error(err: CliError<'_>) {
+#[cold]
+#[inline(never)]
+fn report_cli_error(err: Error<'_>) {
 	write_stderr(b"jimisights: ");
 	match err {
-		CliError::MissingValue(flag) => {
+		Error::MissingValue(flag) => {
 			write_stderr(b"missing value for ");
 			write_stderr(flag);
 		}
-		CliError::InvalidValue { flag, value } => {
+		Error::InvalidValue { flag, value } => {
 			write_stderr(b"invalid value '");
 			write_stderr(value);
 			write_stderr(b"' for ");
 			write_stderr(flag);
 		}
-		CliError::UnknownArgument(arg) => {
+		Error::UnknownArgument(arg) => {
 			write_stderr(b"unknown argument '");
 			write_stderr(arg);
 			write_stderr(b"'");
@@ -121,10 +142,19 @@ fn report_cli_error(err: CliError<'_>) {
 	write_stderr(b"\n");
 }
 
+#[cold]
+#[inline(never)]
+#[expect(unsafe_code, reason = "Invokes POSIX write syscall")]
 fn write_all(fd: i32, mut bytes: &[u8]) {
 	while !bytes.is_empty() {
 		// SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` bytes.
 		let written = unsafe { write(fd, bytes.as_ptr(), bytes.len()) };
+		if written < 0_isize {
+			if last_errno() == EINTR {
+				continue;
+			}
+			return;
+		}
 		let Ok(count) = usize::try_from(written) else {
 			return;
 		};

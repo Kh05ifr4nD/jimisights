@@ -5,16 +5,21 @@
       pkgs,
       rustToolchain,
       verusfmt,
+      workspaceEdition,
       ...
     }:
     let
-      verusfmtCheckWrite = pkgs.writeShellApplication {
-        name = "jimisights-verusfmt";
+      verusCoreFiles = [
+        "crates/jimisights-core/src/*.rs"
+        "crates/jimisights-core/src/**/*.rs"
+      ];
+      verusfmtWrapper = pkgs.writeShellApplication {
+        name = "verusfmt-wrapper";
         runtimeInputs = [ verusfmt ];
         text = ''
           for f in "$@"; do
-            if ! verusfmt --edition 2024 --check "$f" >/dev/null 2>&1; then
-              verusfmt --edition 2024 "$f"
+            if ! verusfmt --edition ${workspaceEdition} --check "$f" >/dev/null 2>&1; then
+              verusfmt --edition ${workspaceEdition} "$f"
             fi
           done
         '';
@@ -22,6 +27,7 @@
     in
     {
       treefmt = {
+        flakeCheck = false;
         programs = {
           # keep-sorted start block=yes
           "rumdl-format".enable = true;
@@ -35,7 +41,6 @@
             enable = true;
             package = rustToolchain;
           };
-          statix.enable = true;
           tombi.enable = true;
           # keep-sorted end
         };
@@ -46,20 +51,19 @@
             keep-sorted.priority = -1;
             nixfmt.priority = 1;
             rustfmt = {
-              excludes = [ "crates/jimisights-core/src/*.rs" ];
+              excludes = verusCoreFiles;
               priority = 1;
             };
             tombi.options = lib.mkAfter [ "--quiet" ];
             verusfmt = {
-              command = lib.getExe verusfmtCheckWrite;
-              includes = [ "crates/jimisights-core/src/*.rs" ];
+              command = lib.getExe verusfmtWrapper;
+              includes = verusCoreFiles;
               priority = 1;
             };
             # keep-sorted end
           };
           global.excludes = [
             # keep-sorted start
-            "**/.gitignore"
             "*.patch"
             ".build*/**"
             ".pre-commit-config.yaml"

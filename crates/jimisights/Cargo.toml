@@ -7,7 +7,6 @@ publish.workspace = true
 
 [[bin]]
 bench = false
-doctest = false
 name = "jimisights"
 path = "src/main.rs"
 test = false

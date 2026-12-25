@@ -4,11 +4,11 @@
       config,
       rustPlatform,
       rustSrc,
+      workspaceVersion,
       ...
     }:
     {
       packages = {
-        # keep-sorted start block=yes
         default = config.packages.jimisights;
         jimisights = rustPlatform.buildRustPackage {
           auditable = false;
@@ -17,9 +17,8 @@
           meta.mainProgram = "jimisights";
           pname = "jimisights";
           src = rustSrc;
-          version = "0.1.0";
+          version = workspaceVersion;
         };
-        # keep-sorted end
       };
     };
 }

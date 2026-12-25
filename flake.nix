@@ -30,7 +30,7 @@
       imports = [
         # keep-sorted start
         ./flake/checks.nix
-        ./flake/devshell.nix
+        ./flake/dev-shell.nix
         ./flake/hooks.nix
         ./flake/packages.nix
         ./flake/treefmt.nix
@@ -42,51 +42,46 @@
       perSystem =
         { system, ... }:
         let
+          cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+          clippySrc = fs.toSource {
+            fileset = fs.unions [
+              rustFiles
+              ./clippy.toml
+            ];
+            root = ./.;
+          };
+          fs = pkgs.lib.fileset;
           pkgs = import inputs.nixpkgs {
             overlays = [ inputs.rust-overlay.overlays.default ];
             inherit system;
           };
+          rustFiles = fs.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            (fs.fileFilter (file: file.name == "Cargo.toml" || file.hasExt "rs") ./crates)
+          ];
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
             rustc = rustToolchain;
           };
-          rustSrc = builtins.path {
-            filter =
-              path: _type:
-              let
-                rel = pkgs.lib.removePrefix "${toString ./.}/" (toString path);
-              in
-              rel == "Cargo.lock"
-              || rel == "Cargo.toml"
-              || rel == "clippy.toml"
-              || rel == "crates"
-              || pkgs.lib.hasPrefix "crates/" rel
-              || rel == "rustfmt.toml";
-            name = "jimisights-rust-src";
-            path = ./.;
+          rustSrc = fs.toSource {
+            fileset = rustFiles;
+            root = ./.;
           };
-          rustToolchain =
-            let
-              tc = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain;
-            in
-            pkgs.rust-bin.stable.${tc.channel}.${tc.profile}.override {
-              extensions = tc.components ++ [
-                # keep-sorted start
-                "rust-analyzer"
-                "rust-src"
-                # keep-sorted end
-              ];
-            };
+          rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+          workspaceEdition = cargoManifest.workspace.package.edition;
+          workspaceVersion = cargoManifest.workspace.package.version;
         in
         {
           _module.args = {
             inherit
-              # keep-sorted start
+              clippySrc
               pkgs
               rustPlatform
               rustSrc
               rustToolchain
-              # keep-sorted end
+              workspaceEdition
+              workspaceVersion
               ;
           };
         };

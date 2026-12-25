@@ -9,6 +9,8 @@
     let
       verusVersion = "0.2026.12.20.7c69201";
       verus = pkgs.stdenvNoCC.mkDerivation {
+        dontBuild = true;
+        dontConfigure = true;
         dontStrip = true;
         installPhase = ''
           runHook preInstall
@@ -20,17 +22,18 @@
             "$out/libexec/verus/rust_verify" \
             "$out/libexec/verus/z3"
           install_name_tool -add_rpath "${rustToolchain}/lib" "$out/libexec/verus/rust_verify"
-          makeWrapper "$out/libexec/verus/verus" "$out/bin/verus" \
-            --prefix PATH : "${lib.makeBinPath [ rustToolchain ]}:$out/libexec/verus" \
-            --set VERUS_USE_RUSTUP 0 \
-            --set VERUS_Z3_PATH "$out/libexec/verus/z3"
-          makeWrapper "$out/libexec/verus/cargo-verus" "$out/bin/cargo-verus" \
-            --prefix PATH : "${lib.makeBinPath [ rustToolchain ]}:$out/libexec/verus" \
-            --set VERUS_USE_RUSTUP 0 \
-            --set VERUS_Z3_PATH "$out/libexec/verus/z3"
+          for bin in verus cargo-verus; do
+            makeWrapper "$out/libexec/verus/$bin" "$out/bin/$bin" \
+              --prefix PATH : "${lib.makeBinPath [ rustToolchain ]}:$out/libexec/verus" \
+              --set VERUS_USE_RUSTUP 0 \
+              --set VERUS_Z3_PATH "$out/libexec/verus/z3"
+          done
           runHook postInstall
         '';
-        meta.mainProgram = "verus";
+        meta = {
+          mainProgram = "verus";
+          platforms = [ "aarch64-darwin" ];
+        };
         nativeBuildInputs = [
           pkgs.darwin.autoSignDarwinBinariesHook
           pkgs.darwin.cctools
@@ -47,6 +50,8 @@
 
       verusfmtVersion = "0.7.5";
       verusfmt = pkgs.stdenvNoCC.mkDerivation {
+        dontBuild = true;
+        dontConfigure = true;
         dontStrip = true;
         installPhase = ''
           runHook preInstall
@@ -56,7 +61,10 @@
             --prefix PATH : "${lib.makeBinPath [ rustToolchain ]}"
           runHook postInstall
         '';
-        meta.mainProgram = "verusfmt";
+        meta = {
+          mainProgram = "verusfmt";
+          platforms = [ "aarch64-darwin" ];
+        };
         nativeBuildInputs = [ pkgs.makeWrapper ];
         pname = "verusfmt";
         src = pkgs.fetchurl {
@@ -67,13 +75,6 @@
       };
     in
     {
-      _module.args = {
-        inherit
-          # keep-sorted start
-          verus
-          verusfmt
-          # keep-sorted end
-          ;
-      };
+      _module.args = { inherit verus verusfmt; };
     };
 }
