@@ -1,10 +1,10 @@
 //! Verified display, pixel mode, and window selection policies.
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(verus_only))]
 use vstd::prelude::verus;
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 use crate::geometry::RATIO_DENOM_MAX;
 use crate::geometry::{DIM_MAX, DisplayPoint, DisplayRect};
 

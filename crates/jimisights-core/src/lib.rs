@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(
-	verus_keep_ghost,
+	verus_only,
 	expect(
 		missing_docs,
 		unstable_features,

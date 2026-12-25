@@ -1,7 +1,7 @@
 //! Verified USB HID report codecs for the touchscreen controller.
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(verus_only))]
 use vstd::prelude::verus;
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
 verus! {

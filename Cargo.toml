@@ -1049,7 +1049,7 @@ unconditional_panic = "deny"
 unconditional_recursion = "deny"
 uncovered_param_in_projection = "deny"
 undropped_manually_drops = "deny"
-unexpected_cfgs = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(verus_only)"] }
 unfulfilled_lint_expectations = "deny"
 ungated_async_fn_track_caller = "deny"
 uninhabited_static = "deny"

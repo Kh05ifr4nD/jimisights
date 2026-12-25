@@ -1,11 +1,11 @@
 //! Verified pointer state machine enforcing button pairing, drag hysteresis, and disconnect release.
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(verus_only))]
 use vstd::prelude::verus;
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
 use crate::geometry::DisplayPoint;
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 use crate::geometry::{COORD_MAX, COORD_MIN, DIM_MAX};
 use crate::protocol::{Button, TouchReport};
 

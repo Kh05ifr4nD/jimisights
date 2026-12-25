@@ -1,9 +1,9 @@
 //! Verified integer coordinate mapping for extended, mirrored, and rotated displays.
 use core::num::NonZeroU64;
 
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(verus_only))]
 use vstd::prelude::verus;
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 use vstd::prelude::*;
 
 use crate::protocol::{RAW_X_MAX, RAW_Y_MAX, Rotation};
@@ -21,7 +21,7 @@ pub const COORD_MIN: i32 = -32_768;
 /// Maximum supported display width or height in points/pixels.
 pub const DIM_MAX: u32 = 16_384;
 
-#[cfg(verus_keep_ghost)]
+#[cfg(verus_only)]
 pub(crate) const RATIO_DENOM_MAX: u64 = 0x1000_0000;
 
 /// Bounded integer pointer coordinate in global `CoreGraphics` display space.
