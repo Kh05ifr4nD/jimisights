@@ -81,7 +81,6 @@ module-item-order-groupings = [
   ["lower_snake_case", ["fn"]],
 ]
 module-items-ordered-within-groupings = "all"
-# Keep Clippy's MSRV aligned with [workspace.package].rust-version in Cargo.toml.
 msrv = "1.100"
 pass-by-value-size-limit = 256
 pub-underscore-fields-behavior = "AllPubFields"
@@ -89,7 +88,6 @@ recursive-self-in-type-definitions = true
 semicolon-inside-block-ignore-singleline = false
 semicolon-outside-block-ignore-multiline = false
 single-char-binding-names-threshold = 4
-# Keep alphabetical ordering for impl, module, and trait; structs and enums preserve semantic/wire order.
 source-item-ordering = ["impl", "module", "trait"]
 stack-size-threshold = 524288
 standard-macro-braces = []
