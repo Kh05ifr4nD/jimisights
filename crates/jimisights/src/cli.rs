@@ -1,4 +1,3 @@
-//! Zero-allocation byte-slice command-line parser for the touch driver.
 #![forbid(unsafe_code)]
 
 use jimisights_core::protocol::GestureParams;
@@ -28,7 +27,7 @@ static FLAG_TABLE: [(&[u8], FlagSpec); 18] = [
 	(b"--display-vendor", FlagSpec::DisplayVendor),
 	(b"--display-model", FlagSpec::DisplayModel),
 ];
-const HELP_BYTES: &[u8] = concat!(
+pub(crate) const HELP_BYTES: &[u8] = concat!(
 	"Usage: jimisights [OPTIONS]\n\n",
 	"Options:\n",
 	"  --drag-hold-time <0..=255>         Hold time before drag (default: 4)\n",
@@ -50,34 +49,21 @@ const HELP_BYTES: &[u8] = concat!(
 )
 .as_bytes();
 
-/// Parsed command-line action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
-	/// Run the headless HID touch driver with `config`.
 	Run(Config),
-	/// Print brief usage text and exit.
 	ShowHelp,
-	/// Print binary version and exit.
 	ShowVersion,
 }
 
-/// Runtime driver parameters parsed from CLI flags.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Config {
-	/// Target display `CoreGraphics` vendor identifier.
 	pub(crate) display_vendor: u32,
-	/// Target display `CoreGraphics` model identifier.
 	pub(crate) display_model: u32,
-	/// Whether display vendor or model was explicitly overridden on the CLI.
 	pub(crate) explicit_display: bool,
-	/// Touch controller gesture parameters.
 	pub(crate) gesture: GestureParams,
 }
 
 impl Config {
-	/// Returns default driver settings matching the `Catsights` panel.
-	#[must_use]
-	pub(crate) const fn const_default() -> Self {
+	const fn const_default() -> Self {
 		Self {
 			display_vendor: DEFAULT_DISPLAY_VENDOR,
 			display_model: DEFAULT_DISPLAY_MODEL,
@@ -87,25 +73,12 @@ impl Config {
 	}
 }
 
-impl Default for Config {
-	fn default() -> Self {
-		Self::const_default()
-	}
-}
-
-/// CLI argument parsing error borrowing directly from `argv`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Error<'arg> {
-	/// A flag requiring a value was given without one.
 	MissingValue(&'arg [u8]),
-	/// A flag value failed numeric parsing.
 	InvalidValue {
-		/// Flag name bytes.
 		flag: &'arg [u8],
-		/// Rejected value bytes.
 		value: &'arg [u8],
 	},
-	/// Unrecognized flag or positional argument.
 	UnknownArgument(&'arg [u8]),
 }
 
@@ -139,12 +112,6 @@ impl FlagSpec {
 	}
 }
 
-/// Returns concise CLI usage help bytes.
-#[must_use]
-pub(crate) const fn help_bytes() -> &'static [u8] {
-	HELP_BYTES
-}
-
 fn lookup_flag(name: &[u8]) -> Option<FlagSpec> {
 	for &(candidate, spec) in &FLAG_TABLE {
 		if candidate == name {
@@ -154,11 +121,6 @@ fn lookup_flag(name: &[u8]) -> Option<FlagSpec> {
 	None
 }
 
-/// Parses command-line argument slices excluding `argv[0]`.
-///
-/// # Errors
-///
-/// Returns [`Error`] if an unknown flag is supplied or a flag value is missing or malformed.
 #[cold]
 #[inline(never)]
 pub(crate) fn parse_args<'arg, Iter>(mut iter: Iter) -> Result<Action, Error<'arg>>

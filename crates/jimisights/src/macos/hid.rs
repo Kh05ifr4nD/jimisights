@@ -1,5 +1,3 @@
-//! `IOKit` HID manager lifecycle, multi-device callback guarding, and feature report transport.
-
 #[expect(unsafe_code, reason = "IOKit HID manager and device bindings")]
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -41,7 +39,7 @@ use jimisights_core::protocol::{
 use super::cf;
 use crate::write_stderr;
 
-pub(super) const HID_INPUT_BUF_LEN: usize = 128_usize;
+const HID_INPUT_BUF_LEN: usize = 128_usize;
 const REPORT_TYPE_FEATURE: u32 = 2_u32;
 
 pub(super) type DeviceCallback = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, DeviceRef);
@@ -140,7 +138,6 @@ type ManagerRef = *mut c_void;
 pub(super) type ReportCallback =
 	unsafe extern "C" fn(*mut c_void, i32, *mut c_void, u32, u32, *mut u8, isize);
 
-#[expect(unsafe_code, reason = "Binds IOHIDDevice input report callback safely")]
 pub(super) fn bind_device(
 	current: &mut DeviceRef, next: DeviceRef, input_buf: *mut u8, callback: ReportCallback,
 	context: *mut c_void,
@@ -152,14 +149,9 @@ pub(super) fn bind_device(
 		write_stderr(b"jimisights: HID max input report size exceeds buffer\n");
 		return false;
 	}
-	if !current.is_null() {
-		unregister_input_callback(*current, input_buf);
-	}
+	set_input_callback(*current, input_buf, None, ptr::null_mut());
 	*current = next;
-	let (buf, ctx, cb) = (input_buf, context, Some(callback));
-	let len = isize::try_from(HID_INPUT_BUF_LEN).unwrap_or(128_isize);
-	// SAFETY: Registers disjoint `HidInputBuffer` outliving the run loop with `next`.
-	unsafe { IOHIDDeviceRegisterInputReportCallback(next, buf, len, cb, ctx) };
+	set_input_callback(next, input_buf, Some(callback), context);
 	true
 }
 
@@ -177,15 +169,15 @@ fn create_matching_dict() -> Option<cf::Owned> {
 
 #[cold]
 #[inline(never)]
-#[expect(
-	unsafe_code,
-	reason = "Sends 64-byte gesture feature report over IOKit HID"
-)]
 pub(super) fn send_gesture_report(device: DeviceRef, params: GestureParams) {
 	if device.is_null() {
 		return;
 	}
 	let report = encode_gesture_report(params);
+	#[expect(
+		unsafe_code,
+		reason = "Sends 64-byte gesture feature report over IOKit HID"
+	)]
 	// SAFETY: Sends the 64-byte feature report `0x1C` to the matched HID device.
 	let status = unsafe {
 		IOHIDDeviceSetReport(
@@ -203,15 +195,15 @@ pub(super) fn send_gesture_report(device: DeviceRef, params: GestureParams) {
 
 #[cold]
 #[inline(never)]
-#[expect(
-	unsafe_code,
-	reason = "Sends 3-byte input mode feature report over IOKit HID"
-)]
 pub(super) fn send_mode_report(device: DeviceRef, mode: InputMode) {
 	if device.is_null() {
 		return;
 	}
 	let report = encode_mode_report(mode);
+	#[expect(
+		unsafe_code,
+		reason = "Sends 3-byte input mode feature report over IOKit HID"
+	)]
 	// SAFETY: Sends the 3-byte feature report `0x21` to the matched HID device.
 	let status = unsafe {
 		IOHIDDeviceSetReport(
@@ -227,37 +219,37 @@ pub(super) fn send_mode_report(device: DeviceRef, mode: InputMode) {
 	}
 }
 
-pub(super) fn unbind_device(
-	current: &mut DeviceRef, removed: DeviceRef, input_buf: *mut u8,
-) -> bool {
-	if !removed.is_null() {
-		unregister_input_callback(removed, input_buf);
-	}
-	if *current == removed {
-		*current = ptr::null_mut();
-		return true;
-	}
-	false
-}
-
 #[expect(
 	unsafe_code,
-	reason = "Unregisters IOHIDDevice input report callback with NULL"
+	reason = "Registers or clears IOHIDDevice input report callback"
 )]
-fn unregister_input_callback(device: DeviceRef, input_buf: *mut u8) {
+fn set_input_callback(
+	device: DeviceRef, input_buf: *mut u8, callback: Option<ReportCallback>, context: *mut c_void,
+) {
 	if device.is_null() || input_buf.is_null() {
 		return;
 	}
-	// SAFETY: Passing `None` unregisters the input report callback for `device` and `input_buf`.
+	// SAFETY: Registers or clears `callback` on `device` using disjoint `HidInputBuffer`.
 	unsafe {
 		IOHIDDeviceRegisterInputReportCallback(
 			device,
 			input_buf,
 			isize::try_from(HID_INPUT_BUF_LEN).unwrap_or(128_isize),
-			None,
-			ptr::null_mut(),
+			callback,
+			context,
 		);
 	}
+}
+
+pub(super) fn unbind_device(
+	current: &mut DeviceRef, removed: DeviceRef, input_buf: *mut u8,
+) -> bool {
+	set_input_callback(removed, input_buf, None, ptr::null_mut());
+	if *current == removed {
+		*current = ptr::null_mut();
+		return true;
+	}
+	false
 }
 
 #[expect(

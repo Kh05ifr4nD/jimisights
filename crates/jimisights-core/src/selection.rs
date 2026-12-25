@@ -255,7 +255,6 @@ pub const fn select_touch_display(
     external_id
 }
 
-/// Strict total-preorder preference comparing two valid display pixel modes.
 pub open spec fn spec_mode_better(cand: PixelMode, best: PixelMode) -> bool {
     let cand_area = (cand.width as int) * (cand.height as int);
     let best_area = (best.width as int) * (best.height as int);
@@ -263,7 +262,6 @@ pub open spec fn spec_mode_better(cand: PixelMode, best: PixelMode) -> bool {
         > best_area || (cand_area == best_area && cand.width > best.width)))
 }
 
-/// Returns whether a pixel mode has dimensions within verified bounds `1..=DIM_MAX`.
 pub open spec fn spec_mode_valid(mode: PixelMode) -> bool {
     1 <= mode.width <= DIM_MAX && 1 <= mode.height <= DIM_MAX
 }

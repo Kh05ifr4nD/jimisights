@@ -1,5 +1,3 @@
-//! `CoreGraphics` mouse event synthesis and `ApplicationServices` Accessibility window focusing.
-
 #[expect(unsafe_code, reason = "ApplicationServices Accessibility bindings")]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {

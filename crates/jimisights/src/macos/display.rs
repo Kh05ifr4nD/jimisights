@@ -1,5 +1,3 @@
-//! `CoreGraphics` display discovery, native pixel mode selection, and reconfiguration watcher.
-
 #[expect(unsafe_code, reason = "CoreGraphics display topology bindings")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -272,7 +270,7 @@ pub(super) fn query_topology(
 
 #[expect(
 	clippy::cast_possible_truncation,
-	reason = "Caller verifies finite display coordinates bounded by DisplayRect::try_new"
+	reason = "Callers pass finite display origins validated by DisplayRect::try_new or CGDisplayRotation angles"
 )]
 const fn round_f64_to_i32(val: f64) -> i32 {
 	if val >= 0.0_f64 {

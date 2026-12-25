@@ -1,24 +1,14 @@
 {
   perSystem = { lib, pkgs, ... }: {
     pre-commit.settings = {
-      excludes = [
-        # keep-sorted start
-        "\\.patch$"
-        "^Cargo\\.lock$"
-        "^\\.build"
-        "^\\.pre-commit-config\\.yaml$"
-        "^flake\\.lock$"
-        "^target/"
-        # keep-sorted end
-      ];
+      excludes = [ "\\.lock$" ];
       hooks = {
-        # keep-sorted start block=yes
         add-dco = {
           enable = true;
           entry = lib.getExe (
             pkgs.writeShellApplication {
               name = "add-dco";
-              runtimeInputs = [ pkgs.git ];
+              runtimeInputs = [ pkgs.gitMinimal ];
               text = ''
                 ident=$(git var GIT_COMMITTER_IDENT)
                 signoff="''${ident%%> *}>"
@@ -27,7 +17,6 @@
               '';
             }
           );
-          name = "add-dco";
           stages = [ "commit-msg" ];
         };
         check-merge-conflicts.enable = true;
@@ -39,25 +28,8 @@
           enable = true;
           entry = lib.getExe pkgs.gawk;
           files = "\\.(nix|rs)$";
-          name = "source-max-lines";
         };
-        statix = {
-          enable = true;
-          entry = lib.getExe (
-            pkgs.writeShellApplication {
-              name = "statix-check";
-              runtimeInputs = [ pkgs.statix ];
-              text = ''
-                status=0
-                for file in "$@"; do
-                  statix check "$file" || status=$?
-                done
-                exit "$status"
-              '';
-            }
-          );
-          pass_filenames = true;
-        };
+        statix.enable = true;
         tombi = {
           enable = true;
           entry = "${lib.getExe pkgs.tombi} lint --offline --quiet";
@@ -65,7 +37,6 @@
         };
         treefmt.enable = true;
         trim-trailing-whitespace.enable = true;
-        # keep-sorted end
       };
     };
   };

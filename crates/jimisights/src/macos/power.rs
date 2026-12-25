@@ -1,5 +1,3 @@
-//! `IOKit` root power domain sleep and wake notifications.
-
 #[expect(unsafe_code, reason = "IOKit power management notification bindings")]
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {

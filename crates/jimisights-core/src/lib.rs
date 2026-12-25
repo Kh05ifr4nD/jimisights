@@ -1,4 +1,4 @@
-//! Verified HID protocol, display geometry, and pointer state machine for Jimisights.
+//! Verified HID protocol, display geometry, pointer state machine, and selection policies for Jimisights.
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(

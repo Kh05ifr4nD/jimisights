@@ -21,8 +21,8 @@ pub const COORD_MIN: i32 = -32_768;
 /// Maximum supported display width or height in points/pixels.
 pub const DIM_MAX: u32 = 16_384;
 
-/// Maximum aspect cross-product denominator (`DIM_MAX * DIM_MAX`).
-pub const RATIO_DENOM_MAX: u64 = 0x1000_0000;
+#[cfg(verus_keep_ghost)]
+pub(crate) const RATIO_DENOM_MAX: u64 = 0x1000_0000;
 
 /// Bounded integer pointer coordinate in global `CoreGraphics` display space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,7 +65,6 @@ impl DisplayPoint {
         self.1
     }
 
-    /// Exposes verified coordinate bounds of any `DisplayPoint` to proof contexts.
     pub proof fn lemma_in_bounds(tracked &self)
         ensures
             COORD_MIN <= self.spec_coord_x() < COORD_MAX + DIM_MAX,
@@ -74,17 +73,15 @@ impl DisplayPoint {
         use_type_invariant(self);
     }
 
-    /// Specification accessor for the horizontal coordinate.
     pub closed spec fn spec_coord_x(self) -> i32 {
         self.0
     }
 
-    /// Specification accessor for the vertical coordinate.
     pub closed spec fn spec_coord_y(self) -> i32 {
         self.1
     }
 
-    /// Validated runtime constructor for `DisplayPoint`.
+    /// Constructs a validated `DisplayPoint`.
     #[must_use]
     pub const fn try_new(coord_x: i32, coord_y: i32) -> (point: Option<Self>)
         ensures
@@ -149,7 +146,6 @@ impl DisplayRect {
         point_x >= self.origin_x && point_x < end_x && point_y >= self.origin_y && point_y < end_y
     }
 
-    /// Returns whether `point` lies within this half-open rectangle `[origin, origin + span)`.
     pub open spec fn contains_point(self, point: DisplayPoint) -> bool {
         (self.spec_origin_x() as int) <= (point.spec_coord_x() as int) && (
         point.spec_coord_x() as int) < (self.spec_origin_x() as int) + (self.spec_width() as int)
@@ -196,27 +192,23 @@ impl DisplayRect {
         self.origin_y
     }
 
-    /// Specification accessor for `height`.
     pub closed spec fn spec_height(self) -> u32 {
         self.height
     }
 
-    /// Specification accessor for `origin_x`.
     pub closed spec fn spec_origin_x(self) -> i32 {
         self.origin_x
     }
 
-    /// Specification accessor for `origin_y`.
     pub closed spec fn spec_origin_y(self) -> i32 {
         self.origin_y
     }
 
-    /// Specification accessor for `width`.
     pub closed spec fn spec_width(self) -> u32 {
         self.width
     }
 
-    /// Validated runtime constructor for `DisplayRect`.
+    /// Constructs a validated `DisplayRect`.
     #[must_use]
     pub const fn try_new(origin_x: i32, origin_y: i32, width: u32, height: u32) -> (rect: Option<
         Self,
@@ -277,7 +269,6 @@ impl DisplayTopology {
         Self(TopologyKind::Extended { touch_rect })
     }
 
-    /// Specification accessor for the target display rectangle.
     pub closed spec fn spec_target_rect(self) -> DisplayRect {
         match self.0 {
             TopologyKind::Extended { touch_rect } => touch_rect,
@@ -285,7 +276,7 @@ impl DisplayTopology {
         }
     }
 
-    /// Constructs a mirrored topology by precomputing aspect-ratio crop constants once.
+    /// Constructs a mirrored display topology with aspect-ratio cropping.
     #[must_use]
     pub const fn try_mirrored(
         main_rect: DisplayRect,
@@ -395,9 +386,7 @@ enum TopologyKind {
     Mirrored { main_rect: DisplayRect, crop: MirrorCrop },
 }
 
-/// Clamps a raw axis reading to `[0, raw_max]`.
-#[must_use]
-pub const fn clamp_raw(raw: u16, raw_max: u16) -> (clamped: u16)
+const fn clamp_raw(raw: u16, raw_max: u16) -> (clamped: u16)
     ensures
         clamped <= raw_max,
         raw <= raw_max ==> clamped == raw,
@@ -410,7 +399,6 @@ pub const fn clamp_raw(raw: u16, raw_max: u16) -> (clamped: u16)
     }
 }
 
-/// Proves that `spec_map_touch_point` is monotonically non-decreasing along both axes.
 pub proof fn lemma_map_touch_point_monotone(
     tracked topology: DisplayTopology,
     raw_x_lo: u16,
@@ -603,7 +591,6 @@ proof fn lemma_round_scale_bound(span_minus_1: int, numer: int, denom: int)
     ;
 }
 
-/// Proves that `spec_round_scale` is monotonically non-decreasing in the numerator.
 pub proof fn lemma_round_scale_monotone(span_minus_1: int, num_lo: int, num_hi: int, denom: int)
     requires
         0 <= span_minus_1,
@@ -873,7 +860,6 @@ spec fn spec_map_mirrored_axis(origin: int, span: int, raw: int, axis: MirrorAxi
     }
 }
 
-/// Specification of touch coordinate projection onto global `CoreGraphics` display space.
 pub closed spec fn spec_map_touch_point(
     topology: DisplayTopology,
     raw_x: u16,
@@ -925,7 +911,6 @@ pub closed spec fn spec_map_touch_point(
     }
 }
 
-/// Specification of endpoint-symmetric nearest-integer linear scaling onto `0..=span_minus_1`.
 pub open spec fn spec_round_scale(span_minus_1: int, numer: int, denom: int) -> int {
     (span_minus_1 * numer + denom / 2) / denom
 }

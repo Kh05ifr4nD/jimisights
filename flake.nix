@@ -2,7 +2,6 @@
   description = "";
 
   inputs = {
-    # keep-sorted start block=yes
     flake-parts = {
       inputs.nixpkgs-lib.follows = "nixpkgs";
       url = "github:hercules-ci/flake-parts";
@@ -21,14 +20,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
       url = "github:numtide/treefmt-nix";
     };
-    # keep-sorted end
   };
 
   outputs =
     inputs:
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
+      systems = [ "aarch64-darwin" ];
+
       imports = [
-        # keep-sorted start
         ./flake/checks.nix
         ./flake/dev-shell.nix
         ./flake/hooks.nix
@@ -37,54 +36,63 @@
         ./flake/verus.nix
         inputs.git-hooks-nix.flakeModule
         inputs.treefmt-nix.flakeModule
-        # keep-sorted end
       ];
+
       perSystem =
         { system, ... }:
         let
-          cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-          clippySrc = fs.toSource {
-            fileset = fs.unions [
-              rustFiles
-              ./clippy.toml
-            ];
-            root = ./.;
-          };
-          fs = pkgs.lib.fileset;
           pkgs = import inputs.nixpkgs {
             overlays = [ inputs.rust-overlay.overlays.default ];
             inherit system;
           };
-          rustFiles = fs.unions [
-            ./Cargo.toml
-            ./Cargo.lock
-            (fs.fileFilter (file: file.name == "Cargo.toml" || file.hasExt "rs") ./crates)
-          ];
+          fs = pkgs.lib.fileset;
+          cargoPackage = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package;
+          workspaceEdition = cargoPackage.edition;
+          workspaceVersion = cargoPackage.version;
+          rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
             rustc = rustToolchain;
           };
+          mkRustPackage =
+            args:
+            rustPlatform.buildRustPackage (
+              {
+                auditable = false;
+                cargoLock.lockFile = ./Cargo.lock;
+                doCheck = false;
+                version = workspaceVersion;
+              }
+              // args
+            );
+          rustFiles = fs.unions [
+            ./Cargo.lock
+            ./Cargo.toml
+            (fs.fileFilter (file: file.name == "Cargo.toml" || file.hasExt "rs") ./crates)
+          ];
           rustSrc = fs.toSource {
             fileset = rustFiles;
             root = ./.;
           };
-          rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-          workspaceEdition = cargoManifest.workspace.package.edition;
-          workspaceVersion = cargoManifest.workspace.package.version;
+          clippySrc = fs.toSource {
+            fileset = fs.unions [
+              ./clippy.toml
+              rustFiles
+            ];
+            root = ./.;
+          };
         in
         {
           _module.args = {
             inherit
               clippySrc
+              mkRustPackage
               pkgs
-              rustPlatform
               rustSrc
               rustToolchain
               workspaceEdition
-              workspaceVersion
               ;
           };
         };
-      systems = [ "aarch64-darwin" ];
     };
 }

@@ -1,5 +1,3 @@
-//! Event-driven `macOS` driver orchestrating HID input, displays, signals, trust, and power.
-
 mod cf;
 mod display;
 mod event;
@@ -178,12 +176,12 @@ impl Driver {
 		u64::try_from(scaled).unwrap_or(u64::MAX)
 	}
 
-	#[expect(unsafe_code, reason = "Queries Apple Silicon mach_timebase_info")]
 	fn new(config: Config, input_buf: *mut u8) -> Self {
 		let mut timebase = MachTimebaseInfo {
 			numer: 1_u32,
 			denom: 1_u32,
 		};
+		#[expect(unsafe_code, reason = "Queries Apple Silicon mach_timebase_info")]
 		// SAFETY: Populates Apple timebase numerator and denominator.
 		let status = unsafe { mach_timebase_info(&raw mut timebase) };
 		let (numer, denom) = if status == 0_i32 && timebase.denom > 0_u32 {
@@ -236,15 +234,15 @@ struct SignalWatcher {
 }
 
 impl SignalWatcher {
-	#[expect(
-		unsafe_code,
-		reason = "Ignores SIGINT/SIGTERM and registers libdispatch sources"
-	)]
 	fn install() -> Self {
 		let sig_type = (&raw const _dispatch_source_type_signal).cast();
 		let mut previous = [SIG_ERR; 2];
 		let mut sources = [None, None];
 		for (idx, &sig) in POSIX_SIGNALS.iter().enumerate() {
+			#[expect(
+				unsafe_code,
+				reason = "Ignores default SIGINT/SIGTERM disposition for libdispatch"
+			)]
 			// SAFETY: Ignores default signal termination so libdispatch delivers it cleanly.
 			let prev = unsafe { signal(sig, SIG_IGN) };
 			if let Some(slot) = previous.get_mut(idx) {
@@ -436,15 +434,6 @@ unsafe extern "C" fn on_trust_recheck(context: *mut c_void) {
 	driver.apply_device_config();
 }
 
-/// Runs the headless `macOS` HID touch driver until terminated by `SIGINT` or `SIGTERM`.
-///
-/// # Errors
-///
-/// Returns a static diagnostic byte slice if `IOKit` HID initialization fails.
-#[expect(
-	unsafe_code,
-	reason = "Updates power_root_port via live driver_ptr without invalidating provenance"
-)]
 pub(crate) fn run(config: Config) -> Result<(), &'static [u8]> {
 	let mut input_buf = hid::HidInputBuffer::new();
 	let mut driver = Driver::new(config, input_buf.as_mut_ptr());
@@ -469,8 +458,14 @@ pub(crate) fn run(config: Config) -> Result<(), &'static [u8]> {
 	let power_watcher = power::PowerWatcher::register(run_loop, on_power_message, driver_ptr);
 	if let Some(watcher) = power_watcher.as_ref() {
 		let port = watcher.root_port();
+		#[expect(
+			unsafe_code,
+			reason = "Updates power_root_port via live driver_ptr without invalidating provenance"
+		)]
 		// SAFETY: `driver_ptr` points to live stack `driver`; no callbacks run before `run_loop_run`.
-		unsafe { (*driver_ptr.cast::<Driver>()).power_root_port = port };
+		unsafe {
+			(*driver_ptr.cast::<Driver>()).power_root_port = port;
+		}
 	}
 
 	cf::run_loop_run();

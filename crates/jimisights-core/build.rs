@@ -1,4 +1,4 @@
-//! Cargo build script declaring Verus conditional compilation flags.
+//! Declares Verus conditional compilation flags.
 
 fn main() {
 	println!("cargo::rerun-if-changed=build.rs");

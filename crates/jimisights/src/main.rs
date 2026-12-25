@@ -1,4 +1,4 @@
-//! Zero-`std` headless `macOS` touch driver for `WingCool` displays.
+//! Headless `macOS` touch driver for `WingCool` displays.
 #![no_std]
 #![no_main]
 
@@ -16,7 +16,7 @@ unsafe extern "C" {
 use core::ffi::{CStr, c_char};
 use core::panic::PanicInfo;
 
-use crate::cli::{Action, Error, help_bytes, parse_args};
+use crate::cli::{Action, Error, HELP_BYTES, parse_args};
 
 const EINTR: i32 = 4_i32;
 const EXIT_FAILURE: i32 = 1_i32;
@@ -82,13 +82,12 @@ fn last_errno() -> i32 {
 	unsafe { *ptr }
 }
 
-/// Process entry point invoked directly by the platform C runtime.
 #[unsafe(no_mangle)]
 #[expect(unsafe_code, reason = "Exports C runtime main entry symbol")]
-pub extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 {
+extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 {
 	match parse_args(ArgvIter::new(arg_count, arg_values)) {
 		Ok(Action::ShowHelp) => {
-			write_all(STDOUT_FD, help_bytes());
+			write_all(STDOUT_FD, HELP_BYTES);
 			EXIT_SUCCESS
 		}
 		Ok(Action::ShowVersion) => {
@@ -105,7 +104,7 @@ pub extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 
 			}
 		},
 		Err(err) => {
-			report_cli_error(err);
+			report_cli_error(&err);
 			EXIT_FAILURE
 		}
 	}
@@ -120,9 +119,9 @@ fn panic_handler(_info: &PanicInfo<'_>) -> ! {
 
 #[cold]
 #[inline(never)]
-fn report_cli_error(err: Error<'_>) {
+fn report_cli_error(err: &Error<'_>) {
 	write_stderr(b"jimisights: ");
-	match err {
+	match *err {
 		Error::MissingValue(flag) => {
 			write_stderr(b"missing value for ");
 			write_stderr(flag);
@@ -144,9 +143,9 @@ fn report_cli_error(err: Error<'_>) {
 
 #[cold]
 #[inline(never)]
-#[expect(unsafe_code, reason = "Invokes POSIX write syscall")]
 fn write_all(fd: i32, mut bytes: &[u8]) {
 	while !bytes.is_empty() {
+		#[expect(unsafe_code, reason = "Invokes POSIX write syscall")]
 		// SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` bytes.
 		let written = unsafe { write(fd, bytes.as_ptr(), bytes.len()) };
 		if written < 0_isize {

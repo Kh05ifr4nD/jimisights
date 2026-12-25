@@ -9,10 +9,7 @@
       ...
     }:
     let
-      verusCoreFiles = [
-        "crates/jimisights-core/src/*.rs"
-        "crates/jimisights-core/src/**/*.rs"
-      ];
+      verusCoreFiles = [ "crates/jimisights-core/src/*.rs" ];
       verusfmtWrapper = pkgs.writeShellApplication {
         name = "verusfmt-wrapper";
         runtimeInputs = [ verusfmt ];
@@ -29,9 +26,7 @@
       treefmt = {
         flakeCheck = false;
         programs = {
-          # keep-sorted start block=yes
           deadnix.enable = true;
-          keep-sorted.enable = true;
           nixfmt = {
             enable = true;
             strict = true;
@@ -41,38 +36,15 @@
             package = rustToolchain;
           };
           tombi.enable = true;
-          # keep-sorted end
         };
-        projectRootFile = "flake.nix";
-        settings = {
-          formatter = {
-            # keep-sorted start block=yes
-            keep-sorted.priority = -1;
-            nixfmt.priority = 1;
-            rustfmt = {
-              excludes = verusCoreFiles;
-              priority = 1;
-            };
-            tombi.options = lib.mkAfter [ "--quiet" ];
-            verusfmt = {
-              command = lib.getExe verusfmtWrapper;
-              includes = verusCoreFiles;
-              priority = 1;
-            };
-            # keep-sorted end
+        settings.formatter = {
+          nixfmt.priority = 1;
+          rustfmt.excludes = verusCoreFiles;
+          tombi.options = lib.mkAfter [ "--quiet" ];
+          verusfmt = {
+            command = lib.getExe verusfmtWrapper;
+            includes = verusCoreFiles;
           };
-          global.excludes = [
-            # keep-sorted start
-            "*.patch"
-            ".build*/**"
-            ".pre-commit-config.yaml"
-            "Cargo.lock"
-            "LICENSE"
-            "README.md"
-            "flake.lock"
-            "target/**"
-            # keep-sorted end
-          ];
         };
       };
     };

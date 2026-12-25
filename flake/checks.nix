@@ -2,38 +2,25 @@
   perSystem =
     {
       clippySrc,
-      rustPlatform,
+      mkRustPackage,
       rustSrc,
       verus,
-      workspaceVersion,
       ...
     }:
     let
       mkRustCheck =
-        {
-          buildPhase,
-          nativeBuildInputs ? [ ],
-          pname,
-          src,
-        }:
-        rustPlatform.buildRustPackage {
-          auditable = false;
-          inherit
-            buildPhase
-            nativeBuildInputs
-            pname
-            src
-            ;
-          cargoLock.lockFile = ../Cargo.lock;
-          doCheck = false;
-          dontFixup = true;
-          installPhase = ''
-            runHook preInstall
-            touch "$out"
-            runHook postInstall
-          '';
-          version = workspaceVersion;
-        };
+        args:
+        mkRustPackage (
+          {
+            dontFixup = true;
+            installPhase = ''
+              runHook preInstall
+              touch "$out"
+              runHook postInstall
+            '';
+          }
+          // args
+        );
     in
     {
       checks = {

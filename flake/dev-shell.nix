@@ -20,7 +20,6 @@
       devShells.default = pkgs.mkShell {
         name = "jimisights";
         packages = [
-          config.treefmt.build.wrapper
           devToolchain
           verus
           verusfmt

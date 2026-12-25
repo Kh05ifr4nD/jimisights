@@ -17,11 +17,9 @@ pub const CLICK_COUNT_MAX: u8 = 3;
 /// Squared Euclidean pixel distance (`16^2`) required before emitting drag events.
 pub const DRAG_THRESHOLD_SQ: u64 = 256;
 
-/// Squared Euclidean pixel radius (`14^2`) within which taps increment click count.
-pub const MULTI_CLICK_RADIUS_SQ: u64 = 196;
+const MULTI_CLICK_RADIUS_SQ: u64 = 196;
 
-/// Maximum elapsed milliseconds between release and next press for multi-click chaining.
-pub const MULTI_CLICK_WINDOW_MS: u64 = 500;
+const MULTI_CLICK_WINDOW_MS: u64 = 500;
 
 /// Host-side pointer action produced by stepping [`StateMachine`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -212,7 +210,6 @@ impl StateMachine {
         Action::Release { button: held, point, click_count: count }
     }
 
-    /// Returns whether no mouse button is currently held.
     pub open spec fn is_idle(self) -> bool {
         self.spec_press_state() is Idle
     }
@@ -294,22 +291,18 @@ impl StateMachine {
         }
     }
 
-    /// Specification accessor for the active click count.
     pub closed spec fn spec_click_count(self) -> u8 {
         self.click_count
     }
 
-    /// Specification accessor reporting whether a prior non-drag click is retained.
     pub closed spec fn spec_has_last_click(self) -> bool {
         self.last_click is Some
     }
 
-    /// Specification accessor for the last recorded pointer coordinate.
     pub closed spec fn spec_last_point(self) -> DisplayPoint {
         self.last_point
     }
 
-    /// Specification of whether stepping `report` inspects `now_ms`.
     pub open spec fn spec_needs_timestamp(self, report: TouchReport) -> bool {
         match report {
             TouchReport::FocusUnderCursor { .. } => false,
@@ -345,12 +338,10 @@ impl StateMachine {
         }
     }
 
-    /// Specification accessor for the internal press state.
     pub closed spec fn spec_press_state(self) -> PressState {
         self.press
     }
 
-    /// Pure transition specification of [`StateMachine::step`].
     pub closed spec fn spec_step(self, report: TouchReport, point: DisplayPoint, now_ms: u64) -> (
         Self,
         Action,
@@ -580,9 +571,7 @@ impl Default for StateMachine {
     }
 }
 
-/// Computes squared Euclidean distance between two verified display points without overflow.
-#[must_use]
-pub const fn distance_sq(lhs: DisplayPoint, rhs: DisplayPoint) -> (dist_sq: u64)
+const fn distance_sq(lhs: DisplayPoint, rhs: DisplayPoint) -> (dist_sq: u64)
     ensures
         dist_sq as int == spec_distance_sq(lhs, rhs),
 {
@@ -632,7 +621,6 @@ pub const fn distance_sq(lhs: DisplayPoint, rhs: DisplayPoint) -> (dist_sq: u64)
     { delta_x * delta_x + delta_y * delta_y }
 }
 
-/// Proves that `now_ms` has no effect on [`StateMachine::step`] whenever `spec_needs_timestamp` is false.
 pub proof fn lemma_step_timestamp_noninterference(
     state: StateMachine,
     report: TouchReport,
@@ -647,7 +635,6 @@ pub proof fn lemma_step_timestamp_noninterference(
 {
 }
 
-/// Specification of squared Euclidean distance between two display points.
 pub open spec fn spec_distance_sq(lhs: DisplayPoint, rhs: DisplayPoint) -> int {
     (lhs.spec_coord_x() as int - rhs.spec_coord_x() as int) * (lhs.spec_coord_x() as int
         - rhs.spec_coord_x() as int) + (lhs.spec_coord_y() as int - rhs.spec_coord_y() as int) * (

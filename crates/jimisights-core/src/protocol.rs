@@ -51,11 +51,9 @@ pub const MODE_REPORT_ID: u8 = 0x21;
 /// Total byte length of an input mode feature report.
 pub const MODE_REPORT_LEN: usize = 3;
 
-/// Maximum raw X coordinate reported by the controller.
-pub const RAW_X_MAX: u16 = 16_384;
+pub(crate) const RAW_X_MAX: u16 = 16_384;
 
-/// Maximum raw Y coordinate reported by the controller.
-pub const RAW_Y_MAX: u16 = 9_600;
+pub(crate) const RAW_Y_MAX: u16 = 9_600;
 
 /// Low-nibble bitmask extracting pointer button state from touch report `0x17`.
 pub const TOUCH_FLAG_BUTTON_MASK: u8 = 0x0F;
@@ -83,7 +81,7 @@ pub enum Button {
 pub struct GestureFlags(u8);
 
 impl GestureFlags {
-    /// Returns the default gesture flags (two-finger scroll, natural direction, scroll/zoom auto-focus, and stylus right-click/scroll enabled).
+    /// Returns the default gesture flags.
     #[must_use]
     pub const fn const_default() -> (flags: Self)
         ensures
@@ -146,7 +144,6 @@ impl GestureFlags {
         (self.0 & GESTURE_FLAG_SINGLE_FINGER_SCROLL) != 0_u8
     }
 
-    /// Specification accessor for the underlying wire byte.
     pub closed spec fn spec_wire_byte(self) -> u8 {
         self.0
     }
@@ -289,7 +286,7 @@ pub struct GestureParams {
 }
 
 impl GestureParams {
-    /// Returns the default gesture parameters for touch operation.
+    /// Returns the default gesture parameters.
     #[must_use]
     pub const fn const_default() -> (params: Self)
         ensures
@@ -351,7 +348,6 @@ impl InputMode {
         }
     }
 
-    /// Specification mapping from `InputMode` to its wire byte.
     pub open spec fn spec_wire_byte(self) -> u8 {
         match self {
             Self::StandardHid => 0x00,
@@ -429,21 +425,18 @@ impl Rotation {
         }
     }
 
-    /// Returns whether this rotation swaps panel width and height (`90` or `270` degrees).
     #[must_use]
-    pub const fn is_portrait_swap(self) -> (swapped: bool)
+    pub(crate) const fn is_portrait_swap(self) -> (swapped: bool)
         ensures
             swapped == self.spec_is_portrait_swap(),
     {
         matches!(self, Self::Deg90 | Self::Deg270)
     }
 
-    /// Specification predicate reporting whether this rotation swaps panel width and height.
-    pub open spec fn spec_is_portrait_swap(self) -> bool {
+    pub(crate) open spec fn spec_is_portrait_swap(self) -> bool {
         self == Self::Deg90 || self == Self::Deg270
     }
 
-    /// Specification mapping from `Rotation` to its wire byte (`0..=3`).
     pub open spec fn spec_wire_byte(self) -> u8 {
         match self {
             Self::Deg0 => 0,
@@ -490,9 +483,7 @@ pub enum TouchReport {
     },
 }
 
-/// Computes the 16-bit little-endian payload checksum over `report[2..62]`.
-#[must_use]
-pub fn checksum_payload(report: &[u8]) -> (sum: u16)
+fn checksum_payload(report: &[u8]) -> (sum: u16)
     requires
         report.len() >= GESTURE_REPORT_LEN,
     ensures
@@ -754,7 +745,6 @@ const fn set_bit(bits: u8, mask: u8, enabled: bool) -> (updated: u8)
     }
 }
 
-/// Specification of touch input report (`0x17`) decoding.
 pub open spec fn spec_decode_touch_report(report: Seq<u8>) -> Option<TouchReport> {
     if report.len() < TOUCH_REPORT_LEN || report[0] != TOUCH_REPORT_ID {
         None
@@ -775,7 +765,6 @@ pub open spec fn spec_decode_touch_report(report: Seq<u8>) -> Option<TouchReport
     }
 }
 
-/// Specification of setting or clearing a bitmask within a byte.
 pub open spec fn spec_set_bit(bits: u8, mask: u8, enabled: bool) -> u8 {
     if enabled {
         bits | mask
@@ -784,7 +773,6 @@ pub open spec fn spec_set_bit(bits: u8, mask: u8, enabled: bool) -> u8 {
     }
 }
 
-/// Recursive specification of the byte sum over `buf[lo..hi]`.
 pub open spec fn spec_sum_range(buf: Seq<u8>, lo: int, hi: int) -> int
     decreases hi - lo,
 {
@@ -795,7 +783,6 @@ pub open spec fn spec_sum_range(buf: Seq<u8>, lo: int, hi: int) -> int
     }
 }
 
-/// Specification of little-endian `u16` reconstruction from two bytes.
 pub open spec fn spec_u16_le(lo: u8, hi: u8) -> u16 {
     (lo as u16) | ((hi as u16) << 8_u16)
 }

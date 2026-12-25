@@ -1,5 +1,3 @@
-//! Shared `CoreFoundation` RAII handles, value helpers, run loop, and distributed observer.
-
 #[expect(unsafe_code, reason = "CoreFoundation C framework bindings")]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
