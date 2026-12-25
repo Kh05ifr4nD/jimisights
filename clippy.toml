@@ -1,0 +1,111 @@
+# Rust 1.100.1 / Clippy 0.1.100 strict configuration.
+# Values follow this version's documented defaults unless set here.
+absolute-paths-allowed-crates = []
+absolute-paths-max-segments = 3
+accept-comment-above-attributes = false
+accept-comment-above-statement = true
+allow-comparison-to-zero = true
+allow-dbg-in-tests = false
+allow-exact-repetitions = true
+allow-expect-in-consts = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = false
+allow-large-stack-frames-in-tests = true
+allow-mixed-uninlined-format-args = true
+allow-one-hash-in-raw-strings = false
+allow-panic-in-tests = false
+allow-print-in-tests = false
+allow-private-module-inception = false
+allow-renamed-params-for = ["core::convert::From", "core::convert::TryFrom", "core::str::FromStr"]
+allow-unwrap-in-consts = false
+allow-unwrap-in-tests = false
+allow-unwrap-types = []
+allow-useless-vec-in-tests = false
+allowed-dotfiles = []
+allowed-duplicate-crates = []
+allowed-idents-below-min-chars = []
+allowed-prefixes = ["as", "from", "into", "to", "try_from", "try_into"]
+allowed-scripts = ["Latin"]
+allowed-wildcard-imports = []
+arithmetic-side-effects-allowed = []
+arithmetic-side-effects-allowed-binary = []
+arithmetic-side-effects-allowed-unary = []
+array-size-threshold = 16384
+avoid-breaking-exported-api = false
+await-holding-invalid-types = []
+cargo-ignore-publish = false
+check-grouped-late-init = true
+check-incompatible-msrv-in-tests = true
+check-inconsistent-struct-field-initializers = true
+check-private-items = false
+cognitive-complexity-threshold = 24
+const-literal-digits-threshold = 32
+disallowed-fields = []
+disallowed-macros = []
+disallowed-methods = []
+disallowed-names = []
+disallowed-types = []
+doc-valid-idents = []
+enable-raw-pointer-heuristic-for-send = true
+enforce-iter-loop-reborrow = true
+enforced-import-renames = []
+enum-variant-name-threshold = 2
+enum-variant-size-threshold = 128
+excessive-nesting-threshold = 4
+future-size-threshold = 16384
+ignore-interior-mutability = []
+inherent-impl-lint-scope = "file"
+large-error-ignored = []
+large-error-threshold = 128
+lint-commented-code = true
+literal-representation-threshold = 65536
+matches-for-let-else = "AllTypes"
+max-fn-params-bools = 3
+max-include-file-size = 524288
+max-struct-bools = 3
+max-suggested-slice-pattern-length = 3
+max-trait-bounds = 3
+min-ident-chars-lint-trait-impl = false
+min-ident-chars-threshold = 1
+missing-docs-allow-unused = false
+missing-docs-in-crate-items = false
+module-item-order-groupings = [
+  ["modules", ["extern_crate", "mod", "foreign_mod"]],
+  ["use", ["use"]],
+  ["macros", ["macro"]],
+  ["global_asm", ["global_asm"]],
+  ["UPPER_SNAKE_CASE", ["static", "const"]],
+  [
+    "PascalCase",
+    ["ty_alias", "enum", "struct", "union", "trait", "trait_alias", "impl", "test_binder_constraints"],
+  ],
+  ["lower_snake_case", ["fn"]],
+]
+module-items-ordered-within-groupings = "all"
+# Keep Clippy's MSRV aligned with [workspace.package].rust-version in Cargo.toml.
+msrv = "1.100"
+pass-by-value-size-limit = 256
+pub-underscore-fields-behavior = "AllPubFields"
+recursive-self-in-type-definitions = true
+semicolon-inside-block-ignore-singleline = false
+semicolon-outside-block-ignore-multiline = false
+single-char-binding-names-threshold = 4
+# Keep alphabetical ordering for impl, module, and trait; structs and enums preserve semantic/wire order.
+source-item-ordering = ["impl", "module", "trait"]
+stack-size-threshold = 524288
+standard-macro-braces = []
+struct-field-name-threshold = 1
+suppress-restriction-lint-in-const = false
+too-large-for-stack = 256
+too-many-arguments-threshold = 7
+too-many-lines-threshold = 144
+trait-assoc-item-kinds-order = ["const", "type", "fn"]
+trait-impl-item-order = "trait_item_ordering"
+type-complexity-threshold = 192
+unnecessary-box-size = 256
+unreadable-literal-lint-fractions = true
+upper-case-acronyms-aggressive = true
+vec-box-size-threshold = 4096
+verbose-bit-mask-threshold = 1
+warn-on-all-wildcard-imports = true
+warn-unsafe-macro-metavars-in-private-macros = true

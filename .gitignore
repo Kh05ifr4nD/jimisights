@@ -1,0 +1,12 @@
+# keep-sorted start
+/.build*/
+/.build/
+/.codegraph/
+/.direnv/
+/.pre-commit-config.yaml
+/.rumdl_cache/
+/.zvec-grep/
+/result
+/result-*
+/target/
+# keep-sorted end

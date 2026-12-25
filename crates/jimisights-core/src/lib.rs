@@ -1,0 +1,14 @@
+//! Verified HID protocol, display geometry, and pointer state machine for Jimisights.
+#![forbid(unsafe_code)]
+#![cfg_attr(
+	verus_keep_ghost,
+	expect(
+		missing_docs,
+		unstable_features,
+		reason = "Verus injects nightly feature attributes and spec arrow methods during verification"
+	)
+)]
+
+pub mod geometry;
+pub mod protocol;
+pub mod touch;
