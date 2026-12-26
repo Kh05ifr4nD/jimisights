@@ -14,6 +14,7 @@ unsafe extern "C" {
 	static _dispatch_source_type_signal: DispatchOpaque;
 	static _dispatch_source_type_timer: DispatchOpaque;
 
+	fn clock_gettime_nsec_np(clock_id: u32) -> u64;
 	fn dispatch_release(object: DispatchSourceRef);
 	fn dispatch_resume(object: DispatchSourceRef);
 	fn dispatch_set_context(object: DispatchSourceRef, context: *mut c_void);
@@ -26,8 +27,6 @@ unsafe extern "C" {
 		source: DispatchSourceRef, start: u64, interval: u64, leeway: u64,
 	);
 	fn dispatch_time(when: u64, delta: i64) -> u64;
-	fn mach_continuous_time() -> u64;
-	fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
 	fn signal(sig: i32, handler: SigHandler) -> SigHandler;
 }
 
@@ -43,6 +42,7 @@ use crate::cli::Config;
 use crate::write_stderr;
 
 const ACCESSIBILITY_NOTIFICATION: &[u8] = b"com.apple.accessibility.api";
+const CLOCK_MONOTONIC_RAW: u32 = 4_u32;
 const DISPATCH_TIME_FOREVER: u64 = u64::MAX;
 const DISPATCH_TIME_NOW: u64 = 0_u64;
 const NS_PER_MS: u64 = 1_000_000_u64;
@@ -122,17 +122,17 @@ struct Driver {
 	dispatcher: event::EventDispatcher,
 	trusted: bool,
 	touch: StateMachine,
-	time_numer: u64,
-	time_denom_ms: u64,
 }
 
 impl Driver {
-	fn apply_device_config(&mut self) {
-		self.trusted = event::is_accessibility_trusted();
+	#[cold]
+	#[inline(never)]
+	fn apply_device_config(&mut self, trusted: bool) {
+		self.trusted = trusted;
 		if self.device.is_null() {
 			return;
 		}
-		let mode = if self.trusted {
+		let mode = if trusted {
 			InputMode::MacTouch
 		} else {
 			write_stderr(
@@ -156,7 +156,7 @@ impl Driver {
 		};
 		let point = map_touch_point(topology, raw_x, raw_y);
 		let now_ms = if self.touch.needs_timestamp(decoded) {
-			self.monotonic_ms()
+			monotonic_ms()
 		} else {
 			0_u64
 		};
@@ -164,31 +164,7 @@ impl Driver {
 		self.dispatcher.dispatch(action);
 	}
 
-	#[expect(unsafe_code, reason = "Reads monotonic Apple Silicon hardware counter")]
-	fn monotonic_ms(&self) -> u64 {
-		// SAFETY: Reads monotonic Apple Silicon hardware counter via libSystem.
-		let ticks = unsafe { mach_continuous_time() };
-		let denom = u128::from(self.time_denom_ms);
-		let scaled = u128::from(ticks)
-			.saturating_mul(u128::from(self.time_numer))
-			.checked_div(denom)
-			.unwrap_or(0_u128);
-		u64::try_from(scaled).unwrap_or(u64::MAX)
-	}
-
 	fn new(config: Config, input_buf: *mut u8) -> Self {
-		let mut timebase = MachTimebaseInfo {
-			numer: 1_u32,
-			denom: 1_u32,
-		};
-		#[expect(unsafe_code, reason = "Queries Apple Silicon mach_timebase_info")]
-		// SAFETY: Populates Apple timebase numerator and denominator.
-		let status = unsafe { mach_timebase_info(&raw mut timebase) };
-		let (numer, denom) = if status == 0_i32 && timebase.denom > 0_u32 {
-			(u64::from(timebase.numer), u64::from(timebase.denom))
-		} else {
-			(1_u64, 1_u64)
-		};
 		Self {
 			config,
 			topology: None,
@@ -199,8 +175,6 @@ impl Driver {
 			dispatcher: event::EventDispatcher::new(),
 			trusted: event::is_accessibility_trusted(),
 			touch: StateMachine::new(),
-			time_numer: numer,
-			time_denom_ms: denom.saturating_mul(NS_PER_MS),
 		}
 	}
 
@@ -214,16 +188,12 @@ impl Driver {
 		self.rotation = rotation;
 	}
 
+	#[cold]
+	#[inline(never)]
 	fn release_held_button(&mut self) {
 		let action = self.touch.reset_on_disconnect();
 		self.dispatcher.dispatch(action);
 	}
-}
-
-#[repr(C)]
-struct MachTimebaseInfo {
-	numer: u32,
-	denom: u32,
 }
 
 type SigHandler = *const c_void;
@@ -283,6 +253,20 @@ impl Drop for SignalWatcher {
 }
 
 #[cold]
+#[inline(never)]
+#[expect(
+	clippy::integer_division,
+	clippy::integer_division_remainder_used,
+	unsafe_code,
+	reason = "Queries monotonic raw nanoseconds via libSystem and divides by non-zero NS_PER_MS"
+)]
+fn monotonic_ms() -> u64 {
+	// SAFETY: Pure monotonic clock query for macOS `CLOCK_MONOTONIC_RAW`.
+	let nanos = unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) };
+	nanos / NS_PER_MS
+}
+
+#[cold]
 #[expect(
 	unsafe_code,
 	reason = "Arms one-shot libdispatch timer on Accessibility change"
@@ -325,7 +309,7 @@ unsafe extern "C" fn on_device_matched(
 		on_input_report,
 		context,
 	) {
-		driver.apply_device_config();
+		driver.apply_device_config(event::is_accessibility_trusted());
 	}
 }
 
@@ -368,7 +352,7 @@ unsafe extern "C" fn on_input_report(
 	context: *mut c_void, _result: i32, _sender: *mut c_void, _report_type: u32, _report_id: u32,
 	report: *mut u8, report_length: isize,
 ) {
-	if context.is_null() || report.is_null() || report_length <= 0_isize {
+	if context.is_null() || report.is_null() {
 		return;
 	}
 	let Ok(len) = usize::try_from(report_length) else {
@@ -404,7 +388,7 @@ unsafe extern "C" fn on_power_message(
 		}
 		power::MSG_SYSTEM_HAS_POWERED_ON => {
 			driver.refresh_topology_cache();
-			driver.apply_device_config();
+			driver.apply_device_config(event::is_accessibility_trusted());
 		}
 		_ => {}
 	}
@@ -431,7 +415,7 @@ unsafe extern "C" fn on_trust_recheck(context: *mut c_void) {
 	if !now_trusted {
 		driver.release_held_button();
 	}
-	driver.apply_device_config();
+	driver.apply_device_config(now_trusted);
 }
 
 pub(crate) fn run(config: Config) -> Result<(), &'static [u8]> {

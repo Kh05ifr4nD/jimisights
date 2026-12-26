@@ -41,7 +41,7 @@ unsafe extern "C" {
 }
 
 use core::ffi::c_void;
-use core::ptr;
+use core::ptr::{self, NonNull};
 
 const NOTIFICATION_DELIVER_IMMEDIATELY: isize = 4_isize;
 const NUMBER_FLOAT64_TYPE: isize = 6_isize;
@@ -118,23 +118,22 @@ struct Opaque {
 }
 
 pub(super) struct Owned {
-	raw: TypeRef,
+	raw: NonNull<c_void>,
 }
 
 impl Owned {
 	pub(super) const fn as_mut_ptr(&self) -> *mut c_void {
-		self.raw.cast_mut()
+		self.raw.as_ptr()
 	}
 
 	pub(super) const fn as_ptr(&self) -> TypeRef {
-		self.raw
+		self.raw.as_ptr().cast_const()
 	}
 
 	pub(super) const fn new(raw: TypeRef) -> Option<Self> {
-		if raw.is_null() {
-			None
-		} else {
-			Some(Self { raw })
+		match NonNull::new(raw.cast_mut()) {
+			Some(non_null) => Some(Self { raw: non_null }),
+			None => None,
 		}
 	}
 }
@@ -143,7 +142,7 @@ impl Drop for Owned {
 	#[expect(unsafe_code, reason = "Releases owned CoreFoundation object")]
 	fn drop(&mut self) {
 		// SAFETY: `self.raw` is a non-null owned CoreFoundation reference.
-		unsafe { CFRelease(self.raw) };
+		unsafe { CFRelease(self.as_ptr()) };
 	}
 }
 

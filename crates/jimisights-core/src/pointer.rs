@@ -1,4 +1,6 @@
 //! Verified pointer state machine enforcing button pairing, drag hysteresis, and disconnect release.
+use core::num::NonZeroU8;
+
 #[cfg(not(verus_only))]
 use vstd::prelude::verus;
 #[cfg(verus_only)]
@@ -43,7 +45,7 @@ pub enum Action {
         /// Global display coordinate.
         point: DisplayPoint,
         /// Multi-click count (`1..=3`).
-        click_count: u8,
+        click_count: NonZeroU8,
     },
     /// Drag while a mouse button is held.
     Drag {
@@ -52,7 +54,7 @@ pub enum Action {
         /// Global display coordinate.
         point: DisplayPoint,
         /// Multi-click count (`1..=3`).
-        click_count: u8,
+        click_count: NonZeroU8,
     },
     /// Release the currently held mouse button.
     Release {
@@ -61,7 +63,7 @@ pub enum Action {
         /// Global display coordinate.
         point: DisplayPoint,
         /// Multi-click count (`1..=3`).
-        click_count: u8,
+        click_count: NonZeroU8,
     },
 }
 
@@ -70,7 +72,7 @@ struct LastClick {
     button: Button,
     down_point: DisplayPoint,
     up_ms: u64,
-    count: u8,
+    count: NonZeroU8,
 }
 
 /// Internal button contact state of [`StateMachine`].
@@ -93,7 +95,7 @@ pub enum PressState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StateMachine {
     press: PressState,
-    click_count: u8,
+    click_count: NonZeroU8,
     last_click: Option<LastClick>,
     last_point: DisplayPoint,
 }
@@ -112,11 +114,7 @@ impl StateMachine {
             final(self).spec_last_point() == old(self).spec_last_point(),
             final(self).last_click == old(self).last_click,
             1 <= final(self).spec_click_count() <= CLICK_COUNT_MAX,
-            action == (Action::Press {
-                button,
-                point,
-                click_count: final(self).spec_click_count(),
-            }),
+            action == (Action::Press { button, point, click_count: final(self).click_count }),
             final(self).spec_click_count() == old(self).spec_next_click_count(
                 button,
                 point,
@@ -126,27 +124,27 @@ impl StateMachine {
         proof {
             use_type_invariant(&*self);
         }
-        let next_count = if let Some(prev) = self.last_click {
+        let next_raw = if let Some(prev) = self.last_click {
             let same_button =
                 matches!(
-								(prev.button, button),
-								(Button::Primary, Button::Primary) | (Button::Secondary, Button::Secondary)
-						);
+                    (prev.button, button),
+                    (Button::Primary, Button::Primary) | (Button::Secondary, Button::Secondary)
+                );
             let within_window = now_ms >= prev.up_ms && {
                 #[expect(
-										clippy::arithmetic_side_effects,
-										reason = "Verus verifies now_ms >= prev.up_ms"
-								)]
+                    clippy::arithmetic_side_effects,
+                    reason = "Verus verifies now_ms >= prev.up_ms"
+                )]
                 let elapsed = now_ms - prev.up_ms;
                 elapsed <= MULTI_CLICK_WINDOW_MS
             };
             let within_radius = distance_sq(point, prev.down_point) <= MULTI_CLICK_RADIUS_SQ;
-            if same_button && within_window && within_radius && prev.count < CLICK_COUNT_MAX {
+            if same_button && within_window && within_radius && prev.count.get() < CLICK_COUNT_MAX {
                 #[expect(
-										clippy::arithmetic_side_effects,
-										reason = "Verus verifies prev.count < CLICK_COUNT_MAX"
-								)]
-                let incremented = prev.count + 1_u8;
+                    clippy::arithmetic_side_effects,
+                    reason = "Verus verifies prev.count < CLICK_COUNT_MAX"
+                )]
+                let incremented = prev.count.get() + 1_u8;
                 incremented
             } else {
                 1_u8
@@ -154,6 +152,7 @@ impl StateMachine {
         } else {
             1_u8
         };
+        let next_count = nonzero_click_count(next_raw);
         self.click_count = next_count;
         self.press = PressState::Pressed { button, down_point: point, dragging: false };
         Action::Press { button, point, click_count: next_count }
@@ -177,21 +176,16 @@ impl StateMachine {
             final(self).is_idle(),
             final(self).spec_last_point() == old(self).spec_last_point(),
             1 <= old(self).spec_click_count() <= CLICK_COUNT_MAX,
-            action == (Action::Release {
-                button: held,
-                point,
-                click_count: old(self).spec_click_count(),
-            }),
+            action == (Action::Release { button: held, point, click_count: old(self).click_count }),
             if dragging {
-                final(self).spec_click_count() == 0 && final(self).last_click is None
+                final(self).spec_click_count() == 1 && final(self).last_click is None
             } else {
-                final(self).spec_click_count() == old(self).spec_click_count()
-                    && final(self).last_click == Some(
+                final(self).click_count == old(self).click_count && final(self).last_click == Some(
                     LastClick {
                         button: held,
                         down_point,
                         up_ms: now_ms,
-                        count: old(self).spec_click_count(),
+                        count: old(self).click_count,
                     },
                 )
             },
@@ -203,7 +197,7 @@ impl StateMachine {
         self.press = PressState::Idle;
         if dragging {
             self.last_click = None;
-            self.click_count = 0_u8;
+            self.click_count = nonzero_click_count(1_u8);
         } else {
             self.last_click = Some(LastClick { button: held, down_point, up_ms: now_ms, count });
         }
@@ -224,9 +218,9 @@ impl StateMachine {
             TouchReport::FocusUnderCursor { .. } => false,
             TouchReport::Pointer { button, .. } => {
                 matches!(
-										(self.press, button),
-										(PressState::Idle, Some(_)) | (PressState::Pressed { dragging: false, .. }, None)
-								)
+                    (self.press, button),
+                    (PressState::Idle, Some(_)) | (PressState::Pressed { dragging: false, .. }, None)
+                )
             },
         }
     }
@@ -236,12 +230,12 @@ impl StateMachine {
     pub const fn new() -> (machine: Self)
         ensures
             machine.is_idle(),
-            machine.spec_click_count() == 0,
+            machine.spec_click_count() == 1,
             !machine.spec_has_last_click(),
     {
         Self {
             press: PressState::Idle,
-            click_count: 0_u8,
+            click_count: nonzero_click_count(1_u8),
             last_click: None,
             last_point: DisplayPoint::const_default(),
         }
@@ -260,14 +254,14 @@ impl StateMachine {
     pub const fn reset_on_disconnect(&mut self) -> (action: Action)
         ensures
             final(self).is_idle(),
-            final(self).spec_click_count() == 0,
+            final(self).spec_click_count() == 1,
             !final(self).spec_has_last_click(),
             match old(self).spec_press_state() {
                 PressState::Idle => action is None,
                 PressState::Pressed { button, .. } => action == (Action::Release {
                     button,
                     point: old(self).spec_last_point(),
-                    click_count: old(self).spec_click_count(),
+                    click_count: old(self).spec_click_count_nz(),
                 }) && 1 <= old(self).spec_click_count() <= CLICK_COUNT_MAX,
             },
     {
@@ -277,7 +271,7 @@ impl StateMachine {
         match self.press {
             PressState::Idle => {
                 self.last_click = None;
-                self.click_count = 0_u8;
+                self.click_count = nonzero_click_count(1_u8);
                 Action::None
             },
             PressState::Pressed { button, .. } => {
@@ -285,13 +279,17 @@ impl StateMachine {
                 let count = self.click_count;
                 self.press = PressState::Idle;
                 self.last_click = None;
-                self.click_count = 0_u8;
+                self.click_count = nonzero_click_count(1_u8);
                 Action::Release { button, point, click_count: count }
             },
         }
     }
 
     pub closed spec fn spec_click_count(self) -> u8 {
+        self.click_count@
+    }
+
+    pub closed spec fn spec_click_count_nz(self) -> NonZeroU8 {
         self.click_count
     }
 
@@ -328,8 +326,8 @@ impl StateMachine {
                     - prev.up_ms as int) <= MULTI_CLICK_WINDOW_MS as int && spec_distance_sq(
                     point,
                     prev.down_point,
-                ) <= MULTI_CLICK_RADIUS_SQ as int && prev.count < CLICK_COUNT_MAX {
-                    (prev.count + 1) as u8
+                ) <= MULTI_CLICK_RADIUS_SQ as int && prev.count@ < CLICK_COUNT_MAX {
+                    (prev.count@ + 1) as u8
                 } else {
                     1_u8
                 }
@@ -358,7 +356,8 @@ impl StateMachine {
                 match (self.press, button) {
                     (PressState::Idle, None) => (with_point, Action::Move { point }),
                     (PressState::Idle, Some(next_btn)) => {
-                        let next_count = self.spec_next_click_count(next_btn, point, now_ms);
+                        let next_raw = self.spec_next_click_count(next_btn, point, now_ms);
+                        let next_count = vstd::std_specs::nonzero::nonzero_from_primitive(next_raw);
                         let next_state = Self {
                             press: PressState::Pressed {
                                 button: next_btn,
@@ -378,7 +377,7 @@ impl StateMachine {
                         let next_state = if dragging {
                             Self {
                                 press: PressState::Idle,
-                                click_count: 0_u8,
+                                click_count: vstd::std_specs::nonzero::nonzero_from_primitive(1_u8),
                                 last_click: None,
                                 ..with_point
                             }
@@ -394,9 +393,12 @@ impl StateMachine {
                         (next_state, Action::Release { button: held, point, click_count: count })
                     },
                     (PressState::Pressed { button: held, down_point, dragging }, Some(_)) => {
-                        let moved_far = spec_distance_sq(point, down_point)
-                            >= DRAG_THRESHOLD_SQ as int;
-                        if dragging || moved_far {
+                        if dragging {
+                            (
+                                with_point,
+                                Action::Drag { button: held, point, click_count: self.click_count },
+                            )
+                        } else if spec_distance_sq(point, down_point) >= DRAG_THRESHOLD_SQ as int {
                             let next_state = Self {
                                 press: PressState::Pressed {
                                     button: held,
@@ -449,14 +451,14 @@ impl StateMachine {
                                 == (Action::Press {
                                 button: next_btn,
                                 point,
-                                click_count: final(self).spec_click_count(),
+                                click_count: final(self).spec_click_count_nz(),
                             })
                         },
                         (PressState::Pressed { button: held, dragging, .. }, None) => {
                             final(self).is_idle() && action == (Action::Release {
                                 button: held,
                                 point,
-                                click_count: old(self).spec_click_count(),
+                                click_count: old(self).spec_click_count_nz(),
                             }) && 1 <= old(self).spec_click_count() <= CLICK_COUNT_MAX && (dragging
                                 ==> !final(self).spec_has_last_click())
                         },
@@ -471,7 +473,7 @@ impl StateMachine {
                                 }) && action == (Action::Drag {
                                     button: held,
                                     point,
-                                    click_count: old(self).spec_click_count(),
+                                    click_count: old(self).spec_click_count_nz(),
                                 })
                             } else {
                                 final(self).spec_press_state() == old(self).spec_press_state()
@@ -484,6 +486,8 @@ impl StateMachine {
     {
         proof {
             use_type_invariant(&*self);
+            broadcast use vstd::std_specs::nonzero::group_nonzero_axioms;
+
         }
         match report {
             TouchReport::FocusUnderCursor { .. } => {
@@ -524,7 +528,7 @@ impl StateMachine {
                 dragging,
             }),
         ensures
-            final(self).spec_click_count() == old(self).spec_click_count(),
+            final(self).click_count == old(self).click_count,
             final(self).spec_last_point() == old(self).spec_last_point(),
             final(self).last_click == old(self).last_click,
             if dragging || spec_distance_sq(point, down_point) >= DRAG_THRESHOLD_SQ as int {
@@ -535,7 +539,7 @@ impl StateMachine {
                 }) && action == (Action::Drag {
                     button: held,
                     point,
-                    click_count: old(self).spec_click_count(),
+                    click_count: old(self).click_count,
                 })
             } else {
                 final(self).spec_press_state() == old(self).spec_press_state() && action is None
@@ -544,8 +548,10 @@ impl StateMachine {
         proof {
             use_type_invariant(&*self);
         }
-        let moved_far = distance_sq(point, down_point) >= DRAG_THRESHOLD_SQ;
-        if dragging || moved_far {
+        if dragging {
+            return Action::Drag { button: held, point, click_count: self.click_count };
+        }
+        if distance_sq(point, down_point) >= DRAG_THRESHOLD_SQ {
             self.press = PressState::Pressed { button: held, down_point, dragging: true };
             Action::Drag { button: held, point, click_count: self.click_count }
         } else {
@@ -555,12 +561,9 @@ impl StateMachine {
 
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        self.click_count <= CLICK_COUNT_MAX && match self.press {
-            PressState::Idle => true,
-            PressState::Pressed { .. } => 1 <= self.click_count <= CLICK_COUNT_MAX,
-        } && match self.last_click {
+        1 <= self.click_count@ <= CLICK_COUNT_MAX && match self.last_click {
             None => true,
-            Some(prev) => 1 <= prev.count <= CLICK_COUNT_MAX,
+            Some(prev) => 1 <= prev.count@ <= CLICK_COUNT_MAX,
         }
     }
 }
@@ -579,46 +582,34 @@ const fn distance_sq(lhs: DisplayPoint, rhs: DisplayPoint) -> (dist_sq: u64)
     let rhs_x = rhs.coord_x();
     let lhs_y = lhs.coord_y();
     let rhs_y = rhs.coord_y();
-    let delta_x = lhs_x.abs_diff(rhs_x) as u64;
-    let delta_y = lhs_y.abs_diff(rhs_y) as u64;
-    proof {
-        let ghost max_diff: int = (COORD_MAX as int) + (DIM_MAX as int) - (COORD_MIN as int);
-        assert(max_diff * max_diff <= (u64::MAX as int) / 2) by (nonlinear_arith)
-            requires
-                max_diff == (COORD_MAX as int) + (DIM_MAX as int) - (COORD_MIN as int),
-        ;
-        assert((delta_x as int) * (delta_x as int) == (lhs_x as int - rhs_x as int) * (lhs_x as int
-            - rhs_x as int) && (delta_x as int) * (delta_x as int) <= max_diff * max_diff)
-            by (nonlinear_arith)
-            requires
-                COORD_MIN <= lhs_x < COORD_MAX + DIM_MAX,
-                COORD_MIN <= rhs_x < COORD_MAX + DIM_MAX,
-                max_diff == (COORD_MAX as int) + (DIM_MAX as int) - (COORD_MIN as int),
-                delta_x as int == if lhs_x < rhs_x {
-                    rhs_x as int - lhs_x as int
-                } else {
-                    lhs_x as int - rhs_x as int
-                },
-        ;
-        assert((delta_y as int) * (delta_y as int) == (lhs_y as int - rhs_y as int) * (lhs_y as int
-            - rhs_y as int) && (delta_y as int) * (delta_y as int) <= max_diff * max_diff)
-            by (nonlinear_arith)
-            requires
-                COORD_MIN <= lhs_y < COORD_MAX + DIM_MAX,
-                COORD_MIN <= rhs_y < COORD_MAX + DIM_MAX,
-                max_diff == (COORD_MAX as int) + (DIM_MAX as int) - (COORD_MIN as int),
-                delta_y as int == if lhs_y < rhs_y {
-                    rhs_y as int - lhs_y as int
-                } else {
-                    lhs_y as int - rhs_y as int
-                },
-        ;
-    }
     #[expect(
-				clippy::arithmetic_side_effects,
-				reason = "Verus verifies squared coordinate deltas <= (COORD_MAX + DIM_MAX - COORD_MIN)^2 << u64::MAX / 2"
-		)]
-    { delta_x * delta_x + delta_y * delta_y }
+        clippy::arithmetic_side_effects,
+        clippy::cast_sign_loss,
+        reason = "Verus verifies |dx|, |dy| <= 81_920 so dx^2 + dy^2 is non-negative and fits in i64/u64"
+    )]
+    {
+        let delta_x = (lhs_x as i64) - (rhs_x as i64);
+        let delta_y = (lhs_y as i64) - (rhs_y as i64);
+        proof {
+            let ghost max_diff: int = (COORD_MAX as int) + (DIM_MAX as int) - (COORD_MIN as int);
+            assert(max_diff * max_diff <= (i64::MAX as int) / 2) by (nonlinear_arith)
+                requires
+                    max_diff == (COORD_MAX as int) + (DIM_MAX as int) - (COORD_MIN as int),
+            ;
+            assert(0 <= (delta_x as int) * (delta_x as int) <= max_diff * max_diff)
+                by (nonlinear_arith)
+                requires
+                    -max_diff <= delta_x <= max_diff,
+            ;
+            assert(0 <= (delta_y as int) * (delta_y as int) <= max_diff * max_diff)
+                by (nonlinear_arith)
+                requires
+                    -max_diff <= delta_y <= max_diff,
+            ;
+        }
+        let sum_sq = delta_x * delta_x + delta_y * delta_y;
+        sum_sq as u64
+    }
 }
 
 pub proof fn lemma_step_timestamp_noninterference(
@@ -633,6 +624,23 @@ pub proof fn lemma_step_timestamp_noninterference(
     ensures
         state.spec_step(report, point, first_ms) == state.spec_step(report, point, second_ms),
 {
+}
+
+const fn nonzero_click_count(raw: u8) -> (count: NonZeroU8)
+    requires
+        1 <= raw <= CLICK_COUNT_MAX,
+    ensures
+        count@ == raw,
+{
+    match NonZeroU8::new(raw) {
+        Some(valid) => valid,
+        None => nonzero_u8_min(),
+    }
+}
+
+#[verifier::external_body]
+const fn nonzero_u8_min() -> NonZeroU8 {
+    NonZeroU8::MIN
 }
 
 pub open spec fn spec_distance_sq(lhs: DisplayPoint, rhs: DisplayPoint) -> int {

@@ -29,6 +29,7 @@ unsafe extern "C" {
 }
 
 use core::ffi::c_void;
+use core::num::{NonZeroI64, NonZeroU8};
 use core::ptr;
 
 use jimisights_core::geometry::DisplayPoint;
@@ -59,59 +60,63 @@ const WINDOW_LIST_ON_SCREEN_ONLY: u32 = 1_u32;
 type AxUiElementRef = *mut c_void;
 
 pub(super) struct EventDispatcher {
+	ax_frontmost: Option<cf::Owned>,
 	source: Option<cf::Owned>,
 }
 
 impl EventDispatcher {
 	pub(super) fn dispatch(&self, action: Action) {
-		let source = self.source_ptr();
-		match action {
-			Action::None => {}
-			Action::FocusWindow { point } => focus_window_under(point),
-			Action::Move { point } => {
-				post_mouse_event(
-					source,
-					EVENT_MOUSE_MOVED,
-					MOUSE_BUTTON_LEFT,
-					point,
-					0_u8,
-					0.0_f64,
-				);
+		let (event_type, cg_button, point, click_count, pressure) = match action {
+			Action::None => return,
+			Action::FocusWindow { point } => {
+				if let Some(attr) = self.ax_frontmost.as_ref() {
+					focus_window_under(attr.as_ptr(), point);
+				}
+				return;
 			}
+			Action::Move { point } => (EVENT_MOUSE_MOVED, MOUSE_BUTTON_LEFT, point, None, 0.0_f64),
 			Action::Press {
 				button,
 				point,
 				click_count,
 			} => {
-				let (event_type, cg_button) = match button {
+				let (ev, btn) = match button {
 					Button::Primary => (EVENT_LEFT_MOUSE_DOWN, MOUSE_BUTTON_LEFT),
 					Button::Secondary => (EVENT_RIGHT_MOUSE_DOWN, MOUSE_BUTTON_RIGHT),
 				};
-				post_mouse_event(source, event_type, cg_button, point, click_count, 1.0_f64);
+				(ev, btn, point, Some(click_count), 1.0_f64)
 			}
 			Action::Drag {
 				button,
 				point,
 				click_count,
 			} => {
-				let (event_type, cg_button) = match button {
+				let (ev, btn) = match button {
 					Button::Primary => (EVENT_LEFT_MOUSE_DRAGGED, MOUSE_BUTTON_LEFT),
 					Button::Secondary => (EVENT_RIGHT_MOUSE_DRAGGED, MOUSE_BUTTON_RIGHT),
 				};
-				post_mouse_event(source, event_type, cg_button, point, click_count, 1.0_f64);
+				(ev, btn, point, Some(click_count), 1.0_f64)
 			}
 			Action::Release {
 				button,
 				point,
 				click_count,
 			} => {
-				let (event_type, cg_button) = match button {
+				let (ev, btn) = match button {
 					Button::Primary => (EVENT_LEFT_MOUSE_UP, MOUSE_BUTTON_LEFT),
 					Button::Secondary => (EVENT_RIGHT_MOUSE_UP, MOUSE_BUTTON_RIGHT),
 				};
-				post_mouse_event(source, event_type, cg_button, point, click_count, 0.0_f64);
+				(ev, btn, point, Some(click_count), 0.0_f64)
 			}
-		}
+		};
+		post_mouse_event(
+			self.source_ptr(),
+			event_type,
+			cg_button,
+			point,
+			click_count,
+			pressure,
+		);
 	}
 
 	#[expect(unsafe_code, reason = "Creates cached CoreGraphics HID event source")]
@@ -119,6 +124,7 @@ impl EventDispatcher {
 		// SAFETY: Allocates one reusable CGEventSourceRef for the driver lifetime.
 		let raw = unsafe { CGEventSourceCreate(EVENT_SOURCE_HID_SYSTEM_STATE) };
 		Self {
+			ax_frontmost: cf::string(b"AXFrontmost"),
 			source: cf::Owned::new(raw.cast_const()),
 		}
 	}
@@ -134,27 +140,52 @@ impl EventDispatcher {
 type EventRef = *mut c_void;
 type EventSourceRef = *mut c_void;
 
+struct WindowKeys {
+	alpha: cf::StringRef,
+	bounds: cf::StringRef,
+	layer: cf::StringRef,
+	owner_pid: cf::StringRef,
+}
+
+impl WindowKeys {
+	#[expect(unsafe_code, reason = "Loads immutable CoreGraphics window key globals")]
+	fn load() -> Self {
+		// SAFETY: Immutable CoreGraphics global dictionary key constant.
+		let alpha = unsafe { kCGWindowAlpha };
+		// SAFETY: Immutable CoreGraphics global dictionary key constant.
+		let bounds = unsafe { kCGWindowBounds };
+		// SAFETY: Immutable CoreGraphics global dictionary key constant.
+		let layer = unsafe { kCGWindowLayer };
+		// SAFETY: Immutable CoreGraphics global dictionary key constant.
+		let owner_pid = unsafe { kCGWindowOwnerPID };
+		Self {
+			alpha,
+			bounds,
+			layer,
+			owner_pid,
+		}
+	}
+}
+
 #[cold]
 #[inline(never)]
 #[expect(
 	unsafe_code,
 	reason = "Queries window list and activates owning app via Accessibility"
 )]
-fn focus_window_under(point: DisplayPoint) {
+fn focus_window_under(ax_frontmost: cf::StringRef, point: DisplayPoint) {
 	let options = WINDOW_LIST_ON_SCREEN_ONLY | WINDOW_LIST_EXCLUDE_DESKTOP;
 	// SAFETY: Returns an owned CFArray of on-screen window info dictionaries.
 	let list_raw = unsafe { CGWindowListCopyWindowInfo(options, 0_u32) };
 	let Some(list) = cf::Owned::new(list_raw) else {
 		return;
 	};
-	let Some(ax_frontmost) = cf::string(b"AXFrontmost") else {
-		return;
-	};
+	let keys = WindowKeys::load();
 	let count = cf::array_len(&list);
 	let mut idx = 0_isize;
 	while idx < count {
 		let entry = cf::array_get(&list, idx);
-		if let Some(candidate) = read_window_candidate(entry)
+		if let Some(candidate) = read_window_candidate(entry, &keys)
 			&& window_matches_point(candidate, point)
 		{
 			// SAFETY: Creates an owned AXUIElement for the owning PID.
@@ -166,8 +197,7 @@ fn focus_window_under(point: DisplayPoint) {
 					unsafe { AXUIElementSetMessagingTimeout(app_ptr, AX_MESSAGING_TIMEOUT_SECS) };
 				let bool_true = cf::boolean_true();
 				// SAFETY: Brings the target application frontmost using valid CF handles.
-				let _status =
-					unsafe { AXUIElementSetAttributeValue(app_ptr, ax_frontmost.as_ptr(), bool_true) };
+				let _status = unsafe { AXUIElementSetAttributeValue(app_ptr, ax_frontmost, bool_true) };
 			}
 			return;
 		}
@@ -186,8 +216,8 @@ pub(super) fn is_accessibility_trusted() -> bool {
 	reason = "Creates and posts CoreGraphics synthetic mouse event"
 )]
 fn post_mouse_event(
-	source: EventSourceRef, event_type: u32, button: u32, point: DisplayPoint, click_count: u8,
-	pressure: f64,
+	source: EventSourceRef, event_type: u32, button: u32, point: DisplayPoint,
+	click_count: Option<NonZeroU8>, pressure: f64,
 ) {
 	let cg_point = CgPoint(f64::from(point.coord_x()), f64::from(point.coord_y()));
 	// SAFETY: `source` is either a live cached CGEventSourceRef or null (accepted by CoreGraphics).
@@ -198,13 +228,13 @@ fn post_mouse_event(
 	let event_ptr = event.as_mut_ptr();
 	// SAFETY: `event_ptr` is a valid owned CGEventRef.
 	unsafe { CGEventSetDoubleValueField(event_ptr, EVENT_FIELD_MOUSE_PRESSURE, pressure) };
-	if click_count > 0_u8 {
+	if let Some(clicks) = click_count {
 		// SAFETY: `event_ptr` is a valid owned CGEventRef.
 		unsafe {
 			CGEventSetIntegerValueField(
 				event_ptr,
 				EVENT_FIELD_MOUSE_CLICK_STATE,
-				i64::from(click_count),
+				NonZeroI64::from(clicks).get(),
 			);
 		}
 	}
@@ -216,13 +246,26 @@ fn post_mouse_event(
 	unsafe_code,
 	reason = "Reads CoreGraphics window metadata dictionary keys"
 )]
-fn read_window_candidate(entry: cf::DictionaryRef) -> Option<WindowCandidate> {
+fn read_window_candidate(
+	entry: cf::DictionaryRef, keys: &WindowKeys,
+) -> Option<WindowCandidate> {
 	if entry.is_null() {
 		return None;
 	}
-	// SAFETY: Reads immutable CoreGraphics dictionary key global.
-	let bounds_key = unsafe { kCGWindowBounds };
-	let bounds_dict = cf::dictionary_get(entry, bounds_key);
+	let owner_pid = cf::number_read_i32(cf::dictionary_get(entry, keys.owner_pid))?;
+	if owner_pid <= 0_i32 {
+		return None;
+	}
+	let layer = cf::number_read_i32(cf::dictionary_get(entry, keys.layer))?;
+	if layer != 0_i32 {
+		return None;
+	}
+	let alpha_positive = cf::number_f64(cf::dictionary_get(entry, keys.alpha))
+		.is_some_and(|val| val.is_finite() && val > 0.0_f64);
+	if !alpha_positive {
+		return None;
+	}
+	let bounds_dict = cf::dictionary_get(entry, keys.bounds);
 	if bounds_dict.is_null() {
 		return None;
 	}
@@ -239,16 +282,6 @@ fn read_window_candidate(entry: cf::DictionaryRef) -> Option<WindowCandidate> {
 		return None;
 	}
 	let bounds = cg_rect_to_display_rect(rect)?;
-	// SAFETY: Reads immutable CoreGraphics dictionary key global.
-	let pid_key = unsafe { kCGWindowOwnerPID };
-	let owner_pid = cf::number_read_i32(cf::dictionary_get(entry, pid_key))?;
-	// SAFETY: Reads immutable CoreGraphics dictionary key global.
-	let layer_key = unsafe { kCGWindowLayer };
-	let layer = cf::number_read_i32(cf::dictionary_get(entry, layer_key))?;
-	// SAFETY: Reads immutable CoreGraphics dictionary key global.
-	let alpha_key = unsafe { kCGWindowAlpha };
-	let alpha_positive = cf::number_f64(cf::dictionary_get(entry, alpha_key))
-		.is_some_and(|val| val.is_finite() && val > 0.0_f64);
 	Some(WindowCandidate {
 		owner_pid,
 		layer,

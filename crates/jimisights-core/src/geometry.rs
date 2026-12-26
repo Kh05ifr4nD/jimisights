@@ -1,5 +1,5 @@
 //! Verified integer coordinate mapping for extended, mirrored, and rotated displays.
-use core::num::NonZeroU64;
+use core::num::{NonZeroU32, NonZeroU64};
 
 #[cfg(not(verus_only))]
 use vstd::prelude::verus;
@@ -118,8 +118,8 @@ impl Default for DisplayPoint {
 pub struct DisplayRect {
     origin_x: i32,
     origin_y: i32,
-    width: u32,
-    height: u32,
+    width: NonZeroU32,
+    height: NonZeroU32,
 }
 
 impl DisplayRect {
@@ -133,13 +133,13 @@ impl DisplayRect {
             use_type_invariant(self);
         }
         #[expect(
-						clippy::arithmetic_side_effects,
-						clippy::cast_possible_wrap,
-						reason = "Verus verifies origin in [-32768, 32768] and span in [1, 16384], so origin + span fits in i32"
-				)]
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_wrap,
+            reason = "Verus verifies origin in [-32768, 32768] and span in [1, 16384], so origin + span fits in i32"
+        )]
         let (end_x, end_y) = (
-            self.origin_x + (self.width as i32),
-            self.origin_y + (self.height as i32),
+            self.origin_x + (self.width.get() as i32),
+            self.origin_y + (self.height.get() as i32),
         );
         let point_x = point.coord_x();
         let point_y = point.coord_y();
@@ -163,7 +163,7 @@ impl DisplayRect {
         proof {
             use_type_invariant(self);
         }
-        self.height
+        self.height.get()
     }
 
     /// Returns the minimum horizontal origin coordinate.
@@ -193,7 +193,7 @@ impl DisplayRect {
     }
 
     pub closed spec fn spec_height(self) -> u32 {
-        self.height
+        self.height@
     }
 
     pub closed spec fn spec_origin_x(self) -> i32 {
@@ -205,7 +205,7 @@ impl DisplayRect {
     }
 
     pub closed spec fn spec_width(self) -> u32 {
-        self.width
+        self.width@
     }
 
     /// Constructs a validated `DisplayRect`.
@@ -224,18 +224,22 @@ impl DisplayRect {
             },
     {
         if origin_x < COORD_MIN || origin_x > COORD_MAX || origin_y < COORD_MIN || origin_y
-            > COORD_MAX || width == 0_u32 || width > DIM_MAX || height == 0_u32 || height
-            > DIM_MAX {
-            None
-        } else {
-            Some(Self { origin_x, origin_y, width, height })
+            > COORD_MAX || width > DIM_MAX || height > DIM_MAX {
+            return None;
         }
+        let (Some(valid_width), Some(valid_height)) = (
+            NonZeroU32::new(width),
+            NonZeroU32::new(height),
+        ) else {
+            return None;
+        };
+        Some(Self { origin_x, origin_y, width: valid_width, height: valid_height })
     }
 
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
         COORD_MIN <= self.origin_x <= COORD_MAX && COORD_MIN <= self.origin_y <= COORD_MAX && 1
-            <= self.width <= DIM_MAX && 1 <= self.height <= DIM_MAX
+            <= self.width@ <= DIM_MAX && 1 <= self.height@ <= DIM_MAX
     }
 
     /// Returns the positive display width.
@@ -248,13 +252,16 @@ impl DisplayRect {
         proof {
             use_type_invariant(self);
         }
-        self.width
+        self.width.get()
     }
 }
 
 /// Verified active display layout used to project raw touch coordinates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DisplayTopology(TopologyKind);
+pub struct DisplayTopology {
+    target_rect: DisplayRect,
+    crop: MirrorCrop,
+}
 
 impl DisplayTopology {
     /// Constructs an extended (independent) display topology targeting `touch_rect`.
@@ -266,14 +273,11 @@ impl DisplayTopology {
         proof {
             use_type_invariant(touch_rect);
         }
-        Self(TopologyKind::Extended { touch_rect })
+        Self { target_rect: touch_rect, crop: MirrorCrop::None }
     }
 
     pub closed spec fn spec_target_rect(self) -> DisplayRect {
-        match self.0 {
-            TopologyKind::Extended { touch_rect } => touch_rect,
-            TopologyKind::Mirrored { main_rect, .. } => main_rect,
-        }
+        self.target_rect
     }
 
     /// Constructs a mirrored display topology with aspect-ratio cropping.
@@ -316,35 +320,26 @@ impl DisplayTopology {
             ;
         }
         #[expect(
-						clippy::arithmetic_side_effects,
-						reason = "Verus verifies aspect cross-products <= DIM_MAX^2 <= RATIO_DENOM_MAX"
-				)]
+            clippy::arithmetic_side_effects,
+            reason = "Verus verifies aspect cross-products <= DIM_MAX^2 <= RATIO_DENOM_MAX"
+        )]
         let (touch_lhs, main_rhs) = (
             (touch_w as u64) * (main_h as u64),
             (main_w as u64) * (touch_h as u64),
         );
         let crop = if touch_lhs < main_rhs {
-            let Some(axis) = precompute_axis_crop(RAW_Y_MAX, touch_lhs, main_rhs) else {
-                return None;
-            };
-            MirrorCrop::LetterboxY(axis)
+            MirrorCrop::LetterboxY(precompute_axis_crop(RAW_Y_MAX, touch_lhs, main_rhs))
         } else if touch_lhs > main_rhs {
-            let Some(axis) = precompute_axis_crop(RAW_X_MAX, main_rhs, touch_lhs) else {
-                return None;
-            };
-            MirrorCrop::PillarboxX(axis)
+            MirrorCrop::PillarboxX(precompute_axis_crop(RAW_X_MAX, main_rhs, touch_lhs))
         } else {
             MirrorCrop::None
         };
-        Some(Self(TopologyKind::Mirrored { main_rect, crop }))
+        Some(Self { target_rect: main_rect, crop })
     }
 
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        match self.0 {
-            TopologyKind::Extended { touch_rect } => touch_rect.wf(),
-            TopologyKind::Mirrored { main_rect, crop } => main_rect.wf() && crop.spec_is_valid(),
-        }
+        self.target_rect.wf() && self.crop.spec_is_valid()
     }
 }
 
@@ -378,12 +373,6 @@ impl MirrorCrop {
             Self::LetterboxY(axis) | Self::PillarboxX(axis) => axis.spec_is_valid(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TopologyKind {
-    Extended { touch_rect: DisplayRect },
-    Mirrored { main_rect: DisplayRect, crop: MirrorCrop },
 }
 
 const fn clamp_raw(raw: u16, raw_max: u16) -> (clamped: u16)
@@ -422,7 +411,7 @@ pub proof fn lemma_map_touch_point_monotone(
         ).spec_coord_y(),
 {
     use_type_invariant(&topology);
-    let target = topology.spec_target_rect();
+    let target = topology.target_rect;
     let cx_lo = if raw_x_lo > RAW_X_MAX {
         RAW_X_MAX
     } else {
@@ -459,54 +448,49 @@ pub proof fn lemma_map_touch_point_monotone(
         cy_hi as int,
         RAW_Y_MAX as int,
     );
-    match topology.0 {
-        TopologyKind::Extended { .. } => {},
-        TopologyKind::Mirrored { crop, .. } => {
-            match crop {
-                MirrorCrop::None => {},
-                MirrorCrop::LetterboxY(axis) => {
-                    lemma_mirrored_axis_bound(
-                        target.spec_origin_y() as int,
-                        target.spec_height() as int,
-                        cy_lo as int,
-                        axis,
-                    );
-                    lemma_mirrored_axis_bound(
-                        target.spec_origin_y() as int,
-                        target.spec_height() as int,
-                        cy_hi as int,
-                        axis,
-                    );
-                    lemma_mirrored_axis_monotone(
-                        target.spec_origin_y() as int,
-                        target.spec_height() as int,
-                        cy_lo as int,
-                        cy_hi as int,
-                        axis,
-                    );
-                },
-                MirrorCrop::PillarboxX(axis) => {
-                    lemma_mirrored_axis_bound(
-                        target.spec_origin_x() as int,
-                        target.spec_width() as int,
-                        cx_lo as int,
-                        axis,
-                    );
-                    lemma_mirrored_axis_bound(
-                        target.spec_origin_x() as int,
-                        target.spec_width() as int,
-                        cx_hi as int,
-                        axis,
-                    );
-                    lemma_mirrored_axis_monotone(
-                        target.spec_origin_x() as int,
-                        target.spec_width() as int,
-                        cx_lo as int,
-                        cx_hi as int,
-                        axis,
-                    );
-                },
-            }
+    match topology.crop {
+        MirrorCrop::None => {},
+        MirrorCrop::LetterboxY(axis) => {
+            lemma_mirrored_axis_bound(
+                target.spec_origin_y() as int,
+                target.spec_height() as int,
+                cy_lo as int,
+                axis,
+            );
+            lemma_mirrored_axis_bound(
+                target.spec_origin_y() as int,
+                target.spec_height() as int,
+                cy_hi as int,
+                axis,
+            );
+            lemma_mirrored_axis_monotone(
+                target.spec_origin_y() as int,
+                target.spec_height() as int,
+                cy_lo as int,
+                cy_hi as int,
+                axis,
+            );
+        },
+        MirrorCrop::PillarboxX(axis) => {
+            lemma_mirrored_axis_bound(
+                target.spec_origin_x() as int,
+                target.spec_width() as int,
+                cx_lo as int,
+                axis,
+            );
+            lemma_mirrored_axis_bound(
+                target.spec_origin_x() as int,
+                target.spec_width() as int,
+                cx_hi as int,
+                axis,
+            );
+            lemma_mirrored_axis_monotone(
+                target.spec_origin_x() as int,
+                target.spec_width() as int,
+                cx_lo as int,
+                cx_hi as int,
+                axis,
+            );
         },
     }
 }
@@ -643,12 +627,12 @@ const fn map_linear_axis(origin: i32, span: u32, raw: u16, raw_max: u16) -> (coo
         lemma_round_scale_bound(span as int - 1, raw as int, raw_max as int);
     }
     #[expect(
-				clippy::arithmetic_side_effects,
-				clippy::cast_possible_truncation,
-				clippy::integer_division,
-				clippy::integer_division_remainder_used,
-				reason = "Verus verifies exact integer rounding bounds in u64/i32 with zero overflow"
-		)]
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::integer_division,
+        clippy::integer_division_remainder_used,
+        reason = "Verus verifies exact integer rounding bounds in u64/i32 with zero overflow"
+    )]
     {
         let span_minus_1 = (span - 1_u32) as u64;
         let half = (raw_max / 2_u16) as u64;
@@ -679,12 +663,12 @@ const fn map_mirrored_axis(origin: i32, span: u32, raw: u16, axis: MirrorAxisCro
         ;
     }
     #[expect(
-				clippy::arithmetic_side_effects,
-				clippy::cast_possible_truncation,
-				clippy::integer_division,
-				clippy::integer_division_remainder_used,
-				reason = "Verus verifies NonZeroU64 active_span >= 1 and exact rounding bounds in u64/i32"
-		)]
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::integer_division,
+        clippy::integer_division_remainder_used,
+        reason = "Verus verifies NonZeroU64 active_span >= 1 and exact rounding bounds in u64/i32"
+    )]
     {
         let span_minus_1 = (span - 1_u32) as u64;
         let scaled_pos = axis.double_denom * raw_u64;
@@ -725,46 +709,28 @@ pub const fn map_touch_point(topology: DisplayTopology, raw_x: u16, raw_y: u16) 
     }
     let clamped_x = clamp_raw(raw_x, RAW_X_MAX);
     let clamped_y = clamp_raw(raw_y, RAW_Y_MAX);
-    match topology.0 {
-        TopologyKind::Extended { touch_rect } => {
-            let coord_x = map_linear_axis(
-                touch_rect.origin_x(),
-                touch_rect.width(),
-                clamped_x,
-                RAW_X_MAX,
-            );
-            let coord_y = map_linear_axis(
-                touch_rect.origin_y(),
-                touch_rect.height(),
-                clamped_y,
-                RAW_Y_MAX,
-            );
-            DisplayPoint(coord_x, coord_y)
+    let orig_x = topology.target_rect.origin_x();
+    let orig_y = topology.target_rect.origin_y();
+    let span_x = topology.target_rect.width();
+    let span_y = topology.target_rect.height();
+    let coord_x = match topology.crop {
+        MirrorCrop::PillarboxX(axis) => map_mirrored_axis(orig_x, span_x, clamped_x, axis),
+        MirrorCrop::None | MirrorCrop::LetterboxY(_) => {
+            map_linear_axis(orig_x, span_x, clamped_x, RAW_X_MAX)
         },
-        TopologyKind::Mirrored { main_rect, crop } => {
-            let orig_x = main_rect.origin_x();
-            let orig_y = main_rect.origin_y();
-            let span_x = main_rect.width();
-            let span_y = main_rect.height();
-            match crop {
-                MirrorCrop::None => {
-                    let coord_x = map_linear_axis(orig_x, span_x, clamped_x, RAW_X_MAX);
-                    let coord_y = map_linear_axis(orig_y, span_y, clamped_y, RAW_Y_MAX);
-                    DisplayPoint(coord_x, coord_y)
-                },
-                MirrorCrop::LetterboxY(axis) => {
-                    let coord_x = map_linear_axis(orig_x, span_x, clamped_x, RAW_X_MAX);
-                    let coord_y = map_mirrored_axis(orig_y, span_y, clamped_y, axis);
-                    DisplayPoint(coord_x, coord_y)
-                },
-                MirrorCrop::PillarboxX(axis) => {
-                    let coord_x = map_mirrored_axis(orig_x, span_x, clamped_x, axis);
-                    let coord_y = map_linear_axis(orig_y, span_y, clamped_y, RAW_Y_MAX);
-                    DisplayPoint(coord_x, coord_y)
-                },
-            }
+    };
+    let coord_y = match topology.crop {
+        MirrorCrop::LetterboxY(axis) => map_mirrored_axis(orig_y, span_y, clamped_y, axis),
+        MirrorCrop::None | MirrorCrop::PillarboxX(_) => {
+            map_linear_axis(orig_y, span_y, clamped_y, RAW_Y_MAX)
         },
-    }
+    };
+    DisplayPoint(coord_x, coord_y)
+}
+
+#[verifier::external_body]
+const fn nonzero_u64_min() -> NonZeroU64 {
+    NonZeroU64::MIN
 }
 
 const fn oriented_dimensions(width: u32, height: u32, rotation: Rotation) -> (dims: (u32, u32))
@@ -778,35 +744,31 @@ const fn oriented_dimensions(width: u32, height: u32, rotation: Rotation) -> (di
         rotation.spec_is_portrait_swap() ==> dims.0 <= dims.1,
         !rotation.spec_is_portrait_swap() ==> dims.0 >= dims.1,
 {
-    if rotation.is_portrait_swap() {
-        if height < width {
-            (height, width)
-        } else {
-            (width, height)
-        }
-    } else if width < height {
-        (height, width)
-    } else {
+    let (short_side, long_side) = if width <= height {
         (width, height)
+    } else {
+        (height, width)
+    };
+    if rotation.is_portrait_swap() {
+        (short_side, long_side)
+    } else {
+        (long_side, short_side)
     }
 }
 
-const fn precompute_axis_crop(raw_max: u16, active_num: u64, full_denom: u64) -> (axis: Option<
-    MirrorAxisCrop,
->)
+const fn precompute_axis_crop(raw_max: u16, active_num: u64, full_denom: u64) -> (axis:
+    MirrorAxisCrop)
     requires
         1 <= raw_max <= RAW_X_MAX,
         1 <= active_num < full_denom,
         full_denom <= RATIO_DENOM_MAX,
     ensures
-        match axis {
-            Some(valid) => valid.spec_is_valid() && (valid.margin as int) == (raw_max as int) * ((
-            full_denom - active_num) as int) && (valid.active_span@ as int) == 2 * (raw_max as int)
-                * (active_num as int) && (valid.double_denom as int) == 2 * (full_denom as int) && 2
-                * (valid.margin as int) + (valid.active_span@ as int) == (raw_max as int) * (
-            valid.double_denom as int),
-            None => false,
-        },
+        axis.spec_is_valid(),
+        (axis.margin as int) == (raw_max as int) * ((full_denom - active_num) as int),
+        (axis.active_span@ as int) == 2 * (raw_max as int) * (active_num as int),
+        (axis.double_denom as int) == 2 * (full_denom as int),
+        2 * (axis.margin as int) + (axis.active_span@ as int) == (raw_max as int) * (
+        axis.double_denom as int),
 {
     let raw_max_u64 = raw_max as u64;
     proof {
@@ -833,18 +795,19 @@ const fn precompute_axis_crop(raw_max: u16, active_num: u64, full_denom: u64) ->
         ;
     }
     #[expect(
-				clippy::arithmetic_side_effects,
-				reason = "Verus verifies precomputed mirror crop constants fit cleanly in u64"
-		)]
+        clippy::arithmetic_side_effects,
+        reason = "Verus verifies precomputed mirror crop constants fit cleanly in u64"
+    )]
     let (margin, active_span_raw, double_denom) = (
         raw_max_u64 * (full_denom - active_num),
         2_u64 * raw_max_u64 * active_num,
         2_u64 * full_denom,
     );
-    let Some(active_span) = NonZeroU64::new(active_span_raw) else {
-        return None;
+    let active_span = match NonZeroU64::new(active_span_raw) {
+        Some(valid) => valid,
+        None => nonzero_u64_min(),
     };
-    Some(MirrorAxisCrop { margin, active_span, double_denom })
+    MirrorAxisCrop { margin, active_span, double_denom }
 }
 
 spec fn spec_map_mirrored_axis(origin: int, span: int, raw: int, axis: MirrorAxisCrop) -> int {
@@ -875,40 +838,23 @@ pub closed spec fn spec_map_touch_point(
     } else {
         raw_y as int
     };
-    match topology.0 {
-        TopologyKind::Extended { touch_rect } => DisplayPoint(
-            (touch_rect.spec_origin_x() as int + spec_round_scale(
-                touch_rect.spec_width() as int - 1,
-                cx,
-                RAW_X_MAX as int,
-            )) as i32,
-            (touch_rect.spec_origin_y() as int + spec_round_scale(
-                touch_rect.spec_height() as int - 1,
-                cy,
-                RAW_Y_MAX as int,
-            )) as i32,
-        ),
-        TopologyKind::Mirrored { main_rect, crop } => {
-            let orig_x = main_rect.spec_origin_x() as int;
-            let orig_y = main_rect.spec_origin_y() as int;
-            let span_x = main_rect.spec_width() as int;
-            let span_y = main_rect.spec_height() as int;
-            match crop {
-                MirrorCrop::None => DisplayPoint(
-                    (orig_x + spec_round_scale(span_x - 1, cx, RAW_X_MAX as int)) as i32,
-                    (orig_y + spec_round_scale(span_y - 1, cy, RAW_Y_MAX as int)) as i32,
-                ),
-                MirrorCrop::LetterboxY(axis) => DisplayPoint(
-                    (orig_x + spec_round_scale(span_x - 1, cx, RAW_X_MAX as int)) as i32,
-                    spec_map_mirrored_axis(orig_y, span_y, cy, axis) as i32,
-                ),
-                MirrorCrop::PillarboxX(axis) => DisplayPoint(
-                    spec_map_mirrored_axis(orig_x, span_x, cx, axis) as i32,
-                    (orig_y + spec_round_scale(span_y - 1, cy, RAW_Y_MAX as int)) as i32,
-                ),
-            }
+    let orig_x = topology.target_rect.spec_origin_x() as int;
+    let orig_y = topology.target_rect.spec_origin_y() as int;
+    let span_x = topology.target_rect.spec_width() as int;
+    let span_y = topology.target_rect.spec_height() as int;
+    let coord_x = match topology.crop {
+        MirrorCrop::PillarboxX(axis) => spec_map_mirrored_axis(orig_x, span_x, cx, axis),
+        MirrorCrop::None | MirrorCrop::LetterboxY(_) => {
+            orig_x + spec_round_scale(span_x - 1, cx, RAW_X_MAX as int)
         },
-    }
+    };
+    let coord_y = match topology.crop {
+        MirrorCrop::LetterboxY(axis) => spec_map_mirrored_axis(orig_y, span_y, cy, axis),
+        MirrorCrop::None | MirrorCrop::PillarboxX(_) => {
+            orig_y + spec_round_scale(span_y - 1, cy, RAW_Y_MAX as int)
+        },
+    };
+    DisplayPoint(coord_x as i32, coord_y as i32)
 }
 
 pub open spec fn spec_round_scale(span_minus_1: int, numer: int, denom: int) -> int {

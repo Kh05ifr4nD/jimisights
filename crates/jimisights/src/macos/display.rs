@@ -26,32 +26,22 @@ unsafe extern "C" {
 	) -> i32;
 }
 
+use core::arch::asm;
 use core::ffi::c_void;
 use core::ptr;
 
 use jimisights_core::geometry::{DisplayRect, DisplayTopology};
 use jimisights_core::protocol::Rotation;
 use jimisights_core::selection::{
-	DisplayCandidate, PixelMode, select_native_mode, select_touch_display,
+	DisplayCandidate, DisplaySelector, PixelMode, select_better_mode,
 };
 
 use super::cf;
 
 pub(super) const BEGIN_CONFIG_FLAG: u32 = 1_u32;
-const EMPTY_CANDIDATE: DisplayCandidate = DisplayCandidate {
-	display_id: 0_u32,
-	vendor: 0_u32,
-	model: 0_u32,
-	is_builtin: false,
-};
-const EMPTY_MODE: PixelMode = PixelMode {
-	width: 0_u32,
-	height: 0_u32,
-	is_native: false,
-};
-const MAX_DISPLAY_MODES: usize = 256_usize;
 const MAX_ONLINE_DISPLAYS: usize = 16_usize;
 const MODE_NATIVE_FLAG: u32 = 0x0200_0000_u32;
+const ROUND_BOUND_F64: f64 = 1_073_741_824.0_f64;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -113,20 +103,13 @@ impl Drop for DisplayWatcher {
 
 pub(super) type ReconfigCallback = unsafe extern "C" fn(DirectDisplayId, u32, *mut c_void);
 
+#[cold]
+#[inline(never)]
 pub(super) fn cg_rect_to_display_rect(rect: CgRect) -> Option<DisplayRect> {
-	if !rect.origin.0.is_finite()
-		|| !rect.origin.1.is_finite()
-		|| !rect.size.width.is_finite()
-		|| !rect.size.height.is_finite()
-		|| rect.size.width < 1.0_f64
-		|| rect.size.height < 1.0_f64
-	{
-		return None;
-	}
-	let origin_x = round_f64_to_i32(rect.origin.0);
-	let origin_y = round_f64_to_i32(rect.origin.1);
-	let width = round_f64_to_u32(rect.size.width);
-	let height = round_f64_to_u32(rect.size.height);
+	let origin_x = round_f64_to_i32(rect.origin.0)?;
+	let origin_y = round_f64_to_i32(rect.origin.1)?;
+	let width = round_f64_to_u32(rect.size.width)?;
+	let height = round_f64_to_u32(rect.size.height)?;
 	DisplayRect::try_new(origin_x, origin_y, width, height)
 }
 
@@ -154,8 +137,7 @@ fn find_touch_display(
 		.unwrap_or(0_usize)
 		.min(MAX_ONLINE_DISPLAYS);
 	let active = displays.get(..valid_len)?;
-	let mut candidates = [EMPTY_CANDIDATE; MAX_ONLINE_DISPLAYS];
-	let mut cand_len = 0_usize;
+	let mut selector = DisplaySelector::new(vendor_id, model_id);
 	for &display_id in active {
 		// SAFETY: Queries immutable CoreGraphics EDID vendor number.
 		let vendor = unsafe { CGDisplayVendorNumber(display_id) };
@@ -163,18 +145,14 @@ fn find_touch_display(
 		let model = unsafe { CGDisplayModelNumber(display_id) };
 		// SAFETY: Queries whether display is built-in.
 		let is_builtin = unsafe { CGDisplayIsBuiltin(display_id) } != 0_u32;
-		if let Some(slot) = candidates.get_mut(cand_len) {
-			*slot = DisplayCandidate {
-				display_id,
-				vendor,
-				model,
-				is_builtin,
-			};
-			cand_len = cand_len.saturating_add(1_usize);
-		}
+		selector.observe(DisplayCandidate {
+			display_id,
+			vendor,
+			model,
+			is_builtin,
+		});
 	}
-	let filled = candidates.get(..cand_len)?;
-	select_touch_display(filled, vendor_id, model_id, !explicit_display)
+	selector.finish(explicit_display)
 }
 
 #[expect(
@@ -186,8 +164,7 @@ fn query_native_dimensions(display_id: DirectDisplayId) -> Option<(u32, u32)> {
 	let modes_raw = unsafe { CGDisplayCopyAllDisplayModes(display_id, ptr::null()) };
 	let modes = cf::Owned::new(modes_raw)?;
 	let count = cf::array_len(&modes);
-	let mut list = [EMPTY_MODE; MAX_DISPLAY_MODES];
-	let mut list_len = 0_usize;
+	let mut best: Option<PixelMode> = None;
 	let mut idx = 0_isize;
 	while idx < count {
 		let mode = cf::array_get(&modes, idx);
@@ -198,21 +175,18 @@ fn query_native_dimensions(display_id: DirectDisplayId) -> Option<(u32, u32)> {
 			let pixel_h = unsafe { CGDisplayModeGetPixelHeight(mode) };
 			// SAFETY: `mode` is a valid borrowed CGDisplayModeRef element.
 			let io_flags = unsafe { CGDisplayModeGetIOFlags(mode) };
-			if let (Ok(width), Ok(height)) = (u32::try_from(pixel_w), u32::try_from(pixel_h))
-				&& let Some(slot) = list.get_mut(list_len)
-			{
-				*slot = PixelMode {
+			if let (Ok(width), Ok(height)) = (u32::try_from(pixel_w), u32::try_from(pixel_h)) {
+				let candidate = PixelMode {
 					width,
 					height,
 					is_native: (io_flags & MODE_NATIVE_FLAG) != 0_u32,
 				};
-				list_len = list_len.saturating_add(1_usize);
+				best = select_better_mode(best, candidate);
 			}
 		}
 		idx = idx.saturating_add(1_isize);
 	}
-	let filled = list.get(..list_len)?;
-	select_native_mode(filled)
+	best.map(|mode| (mode.width, mode.height))
 }
 
 #[cold]
@@ -229,11 +203,7 @@ pub(super) fn query_topology(
 	};
 	// SAFETY: Queries immutable CoreGraphics display rotation.
 	let rotation_deg = unsafe { CGDisplayRotation(touch_id) };
-	let rotation = if rotation_deg.is_finite() {
-		Rotation::from_degrees(round_f64_to_i32(rotation_deg))
-	} else {
-		Rotation::Deg0
-	};
+	let rotation = round_f64_to_i32(rotation_deg).map_or(Rotation::Deg0, Rotation::from_degrees);
 	// SAFETY: Queries software mirror membership.
 	let software_mirror = unsafe { CGDisplayIsInMirrorSet(touch_id) } != 0_u32;
 	// SAFETY: Queries hardware mirror membership.
@@ -269,22 +239,48 @@ pub(super) fn query_topology(
 }
 
 #[expect(
-	clippy::cast_possible_truncation,
-	reason = "Callers pass finite display origins validated by DisplayRect::try_new or CGDisplayRotation angles"
+	unsafe_code,
+	reason = "Uses ARM64 fcvtas for exact single-rounding f64-to-i32 conversion"
 )]
-const fn round_f64_to_i32(val: f64) -> i32 {
-	if val >= 0.0_f64 {
-		(val + 0.5_f64) as i32
-	} else {
-		(val - 0.5_f64) as i32
+fn round_f64_to_i32(val: f64) -> Option<i32> {
+	if !(-ROUND_BOUND_F64..=ROUND_BOUND_F64).contains(&val) {
+		return None;
 	}
+	// SAFETY: Pure register-only ARM64 `fcvtas` rounds finite `val` in `[-2^30, 2^30]`
+	// to nearest `i32` (ties away from zero) with no memory access, stack use, or NZCV flag writes.
+	let rounded = unsafe {
+		let out: i32;
+		asm!(
+			"fcvtas {out:w}, {val:d}",
+			val = in(vreg) val,
+			out = lateout(reg) out,
+			options(pure, nomem, nostack, preserves_flags),
+		);
+		out
+	};
+	Some(rounded)
 }
 
 #[expect(
-	clippy::cast_possible_truncation,
-	clippy::cast_sign_loss,
-	reason = "Caller verifies finite non-negative display span bounded by DisplayRect::try_new"
+	unsafe_code,
+	reason = "Uses ARM64 fcvtas for exact single-rounding positive f64-to-u32 conversion"
 )]
-const fn round_f64_to_u32(val: f64) -> u32 {
-	(val + 0.5_f64) as u32
+fn round_f64_to_u32(val: f64) -> Option<u32> {
+	if !(1.0_f64..=ROUND_BOUND_F64).contains(&val) {
+		return None;
+	}
+	// SAFETY: Pure register-only ARM64 `fcvtas` rounds finite `val` in `[1.0, 2^30]`
+	// to a positive integer in `1..=2^30` whose signed and unsigned 32-bit representations match,
+	// with no memory access, stack use, or NZCV flag writes.
+	let rounded = unsafe {
+		let out: u32;
+		asm!(
+			"fcvtas {out:w}, {val:d}",
+			val = in(vreg) val,
+			out = lateout(reg) out,
+			options(pure, nomem, nostack, preserves_flags),
+		);
+		out
+	};
+	Some(rounded)
 }
