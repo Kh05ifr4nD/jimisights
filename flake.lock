@@ -2,20 +2,14 @@
   "nodes": {
     "coolheaded": {
       "inputs": {
-        "flakeParts": [
-          "flake-parts"
-        ],
-        "gitHooksNix": [
-          "git-hooks-nix"
-        ],
+        "flakeParts": [],
+        "gitHooksNix": [],
         "nixpkgs": [
           "nixpkgs"
         ],
         "pyprojectBuildSystems": [],
         "pyprojectNix": [],
-        "treefmtNix": [
-          "treefmt-nix"
-        ],
+        "treefmtNix": [],
         "uv2nix": []
       },
       "locked": {
@@ -29,26 +23,6 @@
       "original": {
         "owner": "Kh05ifr4nD",
         "repo": "coolheaded",
-        "type": "github"
-      }
-    },
-    "flake-parts": {
-      "inputs": {
-        "nixpkgs-lib": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796169493,
-        "narHash": "sha256-Ljl9I/IJyDOIfWQtXod8f81JnDgc4HoveQrobekrtX4=",
-        "owner": "hercules-ci",
-        "repo": "flake-parts",
-        "rev": "63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc",
-        "type": "github"
-      },
-      "original": {
-        "owner": "hercules-ci",
-        "repo": "flake-parts",
         "type": "github"
       }
     },
@@ -92,7 +66,6 @@
     "root": {
       "inputs": {
         "coolheaded": "coolheaded",
-        "flake-parts": "flake-parts",
         "git-hooks-nix": "git-hooks-nix",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay",
