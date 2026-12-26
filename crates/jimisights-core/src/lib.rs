@@ -1,4 +1,4 @@
-//! Verified HID protocol, display geometry, pointer state machine, and selection policies for Jimisights.
+//! Verified HID protocol, display geometry, selection policies, pointer state machine, and Sans-IO driver controller for Jimisights.
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -10,6 +10,7 @@
 	)
 )]
 
+pub mod driver;
 pub mod geometry;
 pub mod pointer;
 pub mod protocol;

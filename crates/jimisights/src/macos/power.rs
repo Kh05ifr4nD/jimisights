@@ -33,7 +33,7 @@ pub(super) struct PowerWatcher {
 impl PowerWatcher {
 	#[expect(
 		unsafe_code,
-		reason = "Registers IOKit root power domain sleep/wake notifications"
+		reason = "Registers IOKit root power domain sleep/wake notifications with full rollback"
 	)]
 	pub(super) fn register(
 		run_loop: cf::RunLoopRef, callback: ServiceInterestCallback, refcon: *mut c_void,
@@ -44,22 +44,32 @@ impl PowerWatcher {
 		let root_port = unsafe {
 			IORegisterForSystemPower(refcon, &raw mut notify_port, callback, &raw mut notifier)
 		};
-		if root_port == 0_u32 || notify_port.is_null() {
-			if !notify_port.is_null() {
-				// SAFETY: Destroys partially allocated notification port on failure.
-				unsafe { IONotificationPortDestroy(notify_port) };
+		if root_port != 0_u32 && !notify_port.is_null() && notifier != 0_u32 {
+			// SAFETY: Retrieves borrowed CFRunLoopSourceRef for `notify_port`.
+			let source = unsafe { IONotificationPortGetRunLoopSource(notify_port) };
+			if !source.is_null() {
+				cf::run_loop_add_source(run_loop, source);
+				return Some(Self {
+					root_port,
+					notify_port,
+					notifier,
+					run_loop,
+				});
 			}
-			return None;
 		}
-		// SAFETY: Retrieves borrowed CFRunLoopSourceRef for `notify_port`.
-		let source = unsafe { IONotificationPortGetRunLoopSource(notify_port) };
-		cf::run_loop_add_source(run_loop, source);
-		Some(Self {
-			root_port,
-			notify_port,
-			notifier,
-			run_loop,
-		})
+		if notifier != 0_u32 {
+			// SAFETY: Deregisters notifier handle on registration failure (Apple QA1340 step 1).
+			let _dereg_status = unsafe { IODeregisterForSystemPower(&raw mut notifier) };
+		}
+		if root_port != 0_u32 {
+			// SAFETY: Closes root power domain connection on failure (Apple QA1340 step 2).
+			let _close_status = unsafe { IOServiceClose(root_port) };
+		}
+		if !notify_port.is_null() {
+			// SAFETY: Destroys notification port after deregistration and close (Apple QA1340 step 3).
+			unsafe { IONotificationPortDestroy(notify_port) };
+		}
+		None
 	}
 
 	pub(super) const fn root_port(&self) -> u32 {
@@ -92,11 +102,10 @@ pub(super) type ServiceInterestCallback =
 	unsafe_code,
 	reason = "Acknowledges pending IOKit system sleep transition"
 )]
-pub(super) fn allow_power_change(root_port: u32, message_arg: *mut c_void) {
+pub(super) fn allow_power_change(root_port: u32, notification_id: isize) {
 	if root_port == 0_u32 {
 		return;
 	}
-	let notification_id = message_arg.addr().cast_signed();
 	// SAFETY: Passes valid root power port and kernel notification ID from callback.
 	let _status = unsafe { IOAllowPowerChange(root_port, notification_id) };
 }

@@ -78,6 +78,7 @@
       dev = import ./flake/dev.nix {
         inherit
           inputs
+          jimisights
           mkRustPackage
           pkgs
           rustFiles

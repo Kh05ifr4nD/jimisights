@@ -39,6 +39,9 @@ pub const GESTURE_REPORT_LEN: usize = 64;
 /// HID digitizer primary usage page.
 pub const HID_DIGITIZER_USAGE_PAGE: u16 = 0x000D;
 
+/// Maximum HID input report byte length including the report identifier (`kIOHIDMaxInputReportSizeKey`).
+pub const HID_INPUT_REPORT_LEN_MAX: usize = 128;
+
 /// USB product identifier for the `WingCool` touch controller.
 pub const HID_PRODUCT_ID: u16 = 0x0529;
 
@@ -51,9 +54,11 @@ pub const MODE_REPORT_ID: u8 = 0x21;
 /// Total byte length of an input mode feature report.
 pub const MODE_REPORT_LEN: usize = 3;
 
-pub(crate) const RAW_X_MAX: u16 = 16_384;
+/// Maximum valid raw horizontal coordinate reported by the touch controller.
+pub const RAW_X_MAX: u16 = 16_384;
 
-pub(crate) const RAW_Y_MAX: u16 = 9_600;
+/// Maximum valid raw vertical coordinate reported by the touch controller.
+pub const RAW_Y_MAX: u16 = 9_600;
 
 /// Low-nibble bitmask extracting pointer button state from touch report `0x17`.
 pub const TOUCH_FLAG_BUTTON_MASK: u8 = 0x0F;
@@ -117,6 +122,15 @@ impl GestureFlags {
         }
     }
 
+    #[cfg(verus_only)]
+    pub proof fn lemma_wire_byte_injective(lhs: Self, rhs: Self)
+        requires
+            lhs.spec_wire_byte() == rhs.spec_wire_byte(),
+        ensures
+            lhs == rhs,
+    {
+    }
+
     /// Returns whether auto-focus on scroll gestures is enabled.
     #[must_use]
     pub const fn scroll_auto_focus(self) -> (enabled: bool)
@@ -159,6 +173,7 @@ impl GestureFlags {
         ensures
             byte == self.spec_wire_byte(),
             (byte & !GESTURE_FLAGS_VALID_MASK) == 0,
+        no_unwind
     {
         proof {
             use_type_invariant(self);
@@ -433,7 +448,7 @@ impl Rotation {
         matches!(self, Self::Deg90 | Self::Deg270)
     }
 
-    pub(crate) open spec fn spec_is_portrait_swap(self) -> bool {
+    pub open spec fn spec_is_portrait_swap(self) -> bool {
         self == Self::Deg90 || self == Self::Deg270
     }
 

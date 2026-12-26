@@ -101,10 +101,10 @@ enum BoolOption {
 	ZoomAutoFocus,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Config {
 	pub(crate) display_vendor: u32,
 	pub(crate) display_model: u32,
-	pub(crate) explicit_display: bool,
 	pub(crate) gesture: GestureParams,
 }
 
@@ -113,18 +113,18 @@ impl Config {
 		Self {
 			display_vendor: DEFAULT_DISPLAY_VENDOR,
 			display_model: DEFAULT_DISPLAY_MODEL,
-			explicit_display: false,
 			gesture: GestureParams::const_default(),
 		}
 	}
 }
 
 pub(crate) enum Error<'arg> {
-	MissingValue(&'arg [u8]),
+	Constraint(&'static [u8]),
 	InvalidValue {
 		flag: &'arg [u8],
 		value: &'arg [u8],
 	},
+	MissingValue(&'arg [u8]),
 	UnknownArgument(&'arg [u8]),
 }
 
@@ -202,7 +202,6 @@ const fn find_help_span(needle: &[u8]) -> Option<(u16, u8)> {
 }
 
 #[cold]
-#[inline(never)]
 fn lookup_flag(name: &[u8]) -> Option<FlagSpec> {
 	for entry in &FLAG_ENTRIES {
 		if name.len() != usize::from(entry.len) {
@@ -275,18 +274,24 @@ where
 					U32Option::Vendor => config.display_vendor = parsed,
 					U32Option::Model => config.display_model = parsed,
 				}
-				config.explicit_display = true;
 			}
 		}
+	}
+	if config.gesture.drag_hold_time > config.gesture.single_finger_debounce {
+		return Err(Error::Constraint(b"drag-hold must not exceed single-debounce"));
 	}
 	Ok(Action::Run(config))
 }
 
-fn parse_u32_bytes(bytes: &[u8]) -> Option<u32> {
-	let (digits, radix) = bytes
-		.strip_prefix(b"0x")
-		.or_else(|| bytes.strip_prefix(b"0X"))
-		.map_or((bytes, 10_u32), |hex| (hex, 16_u32));
+fn parse_u32_bytes(bytes: &[u8], allow_hex: bool) -> Option<u32> {
+	let (digits, radix) = if allow_hex {
+		bytes
+			.strip_prefix(b"0x")
+			.or_else(|| bytes.strip_prefix(b"0X"))
+			.map_or((bytes, 10_u32), |hex| (hex, 16_u32))
+	} else {
+		(bytes, 10_u32)
+	};
 	if digits.is_empty() {
 		return None;
 	}
@@ -313,7 +318,7 @@ fn parse_u32_flag<'arg>(
 	let Some(value) = raw_value else {
 		return Err(Error::MissingValue(flag));
 	};
-	parse_u32_bytes(value).ok_or(Error::InvalidValue { flag, value })
+	parse_u32_bytes(value, true).ok_or(Error::InvalidValue { flag, value })
 }
 
 fn parse_u8_flag<'arg>(
@@ -322,21 +327,9 @@ fn parse_u8_flag<'arg>(
 	let Some(value) = raw_value else {
 		return Err(Error::MissingValue(flag));
 	};
-	if value.is_empty() {
-		return Err(Error::InvalidValue { flag, value });
-	}
-	let mut acc = 0_u8;
-	for &byte in value {
-		if !byte.is_ascii_digit() {
-			return Err(Error::InvalidValue { flag, value });
-		}
-		let digit = byte.wrapping_sub(b'0');
-		let Some(next) = acc.checked_mul(10_u8).and_then(|val| val.checked_add(digit)) else {
-			return Err(Error::InvalidValue { flag, value });
-		};
-		acc = next;
-	}
-	Ok(acc)
+	parse_u32_bytes(value, false)
+		.and_then(|num| u8::try_from(num).ok())
+		.ok_or(Error::InvalidValue { flag, value })
 }
 
 const fn slice_eq_at(hay: &[u8], start: usize, needle: &[u8]) -> bool {

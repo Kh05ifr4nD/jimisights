@@ -68,6 +68,13 @@ impl Iterator for ArgvIter {
 	}
 }
 
+const fn hex_digit(nibble: u8) -> u8 {
+	match nibble & 0x0F_u8 {
+		val @ 0_u8..=9_u8 => b'0'.wrapping_add(val),
+		val => b'a'.wrapping_add(val.wrapping_sub(10_u8)),
+	}
+}
+
 #[expect(
 	unsafe_code,
 	reason = "Reads thread-local Darwin errno via libSystem __error"
@@ -82,24 +89,37 @@ fn last_errno() -> i32 {
 	unsafe { *ptr }
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn log_error(msg: &[u8]) {
+	write_stderr(b"jimisights: ");
+	write_stderr(msg);
+	write_stderr(b"\n");
+}
+
 #[unsafe(no_mangle)]
 #[expect(unsafe_code, reason = "Exports C runtime main entry symbol")]
 extern "C" fn main(arg_count: i32, arg_values: *const *const c_char) -> i32 {
+	macos::ignore_sigpipe();
 	match parse_args(ArgvIter::new(arg_count, arg_values)) {
 		Ok(Action::ShowHelp) => {
-			write_all(STDOUT_FD, HELP_BYTES);
-			EXIT_SUCCESS
+			if write_all(STDOUT_FD, HELP_BYTES) {
+				EXIT_SUCCESS
+			} else {
+				EXIT_FAILURE
+			}
 		}
 		Ok(Action::ShowVersion) => {
-			write_all(STDOUT_FD, VERSION_BYTES);
-			EXIT_SUCCESS
+			if write_all(STDOUT_FD, VERSION_BYTES) {
+				EXIT_SUCCESS
+			} else {
+				EXIT_FAILURE
+			}
 		}
 		Ok(Action::Run(config)) => match macos::run(config) {
 			Ok(()) => EXIT_SUCCESS,
 			Err(msg) => {
-				write_stderr(b"jimisights: ");
-				write_stderr(msg);
-				write_stderr(b"\n");
+				log_error(msg);
 				EXIT_FAILURE
 			}
 		},
@@ -118,23 +138,23 @@ fn panic_handler(_info: &PanicInfo<'_>) -> ! {
 }
 
 #[cold]
-#[inline(never)]
 fn report_cli_error(err: &Error<'_>) {
 	write_stderr(b"jimisights: ");
 	match *err {
-		Error::MissingValue(flag) => {
-			write_stderr(b"missing value for ");
-			write_stderr(flag);
-		}
+		Error::Constraint(msg) => write_stderr(msg),
 		Error::InvalidValue { flag, value } => {
 			write_stderr(b"invalid value '");
-			write_stderr(value);
+			write_stderr_escaped(value);
 			write_stderr(b"' for ");
-			write_stderr(flag);
+			write_stderr_escaped(flag);
+		}
+		Error::MissingValue(flag) => {
+			write_stderr(b"missing value for ");
+			write_stderr_escaped(flag);
 		}
 		Error::UnknownArgument(arg) => {
 			write_stderr(b"unknown argument '");
-			write_stderr(arg);
+			write_stderr_escaped(arg);
 			write_stderr(b"'");
 		}
 	}
@@ -143,7 +163,7 @@ fn report_cli_error(err: &Error<'_>) {
 
 #[cold]
 #[inline(never)]
-fn write_all(fd: i32, mut bytes: &[u8]) {
+fn write_all(fd: i32, mut bytes: &[u8]) -> bool {
 	while !bytes.is_empty() {
 		#[expect(unsafe_code, reason = "Invokes POSIX write syscall")]
 		// SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` bytes.
@@ -152,18 +172,41 @@ fn write_all(fd: i32, mut bytes: &[u8]) {
 			if last_errno() == EINTR {
 				continue;
 			}
-			return;
+			return false;
 		}
 		let Ok(count) = usize::try_from(written) else {
-			return;
+			return false;
 		};
 		if count == 0_usize {
-			return;
+			return false;
 		}
 		bytes = bytes.get(count..).unwrap_or(&[]);
 	}
+	true
 }
 
-pub(crate) fn write_stderr(bytes: &[u8]) {
-	write_all(STDERR_FD, bytes);
+fn write_stderr(bytes: &[u8]) {
+	let _ok = write_all(STDERR_FD, bytes);
+}
+
+#[cold]
+fn write_stderr_escaped(bytes: &[u8]) {
+	let mut start = 0_usize;
+	for (idx, &byte) in bytes.iter().enumerate() {
+		if byte.is_ascii_control() {
+			if let Some(chunk) = bytes.get(start..idx)
+				&& !chunk.is_empty()
+			{
+				write_stderr(chunk);
+			}
+			let escaped = [b'\\', b'x', hex_digit(byte >> 4_u8), hex_digit(byte)];
+			write_stderr(&escaped);
+			start = idx.saturating_add(1_usize);
+		}
+	}
+	if let Some(tail) = bytes.get(start..)
+		&& !tail.is_empty()
+	{
+		write_stderr(tail);
+	}
 }

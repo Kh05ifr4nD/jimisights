@@ -2,21 +2,26 @@
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
 	fn AXIsProcessTrusted() -> u8;
+	fn AXUIElementCopyAttributeValue(
+		element: AxUiElementRef, attribute: cf::StringRef, value: *mut cf::TypeRef,
+	) -> i32;
+	fn AXUIElementCopyElementAtPosition(
+		application: AxUiElementRef, coord_x: f32, coord_y: f32, element: *mut AxUiElementRef,
+	) -> i32;
 	fn AXUIElementCreateApplication(pid: i32) -> AxUiElementRef;
+	fn AXUIElementCreateSystemWide() -> AxUiElementRef;
+	fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut i32) -> i32;
+	fn AXUIElementGetTypeID() -> usize;
+	fn AXUIElementPerformAction(element: AxUiElementRef, action: cf::StringRef) -> i32;
 	fn AXUIElementSetAttributeValue(
 		element: AxUiElementRef, attribute: cf::StringRef, value: cf::TypeRef,
 	) -> i32;
 	fn AXUIElementSetMessagingTimeout(element: AxUiElementRef, timeout_seconds: f32) -> i32;
 }
 
-#[expect(unsafe_code, reason = "CoreGraphics event and window list bindings")]
+#[expect(unsafe_code, reason = "CoreGraphics synthetic mouse event bindings")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-	static kCGWindowAlpha: cf::StringRef;
-	static kCGWindowBounds: cf::StringRef;
-	static kCGWindowLayer: cf::StringRef;
-	static kCGWindowOwnerPID: cf::StringRef;
-
 	fn CGEventCreateMouseEvent(
 		source: EventSourceRef, mouse_type: u32, mouse_cursor_position: CgPoint, mouse_button: u32,
 	) -> EventRef;
@@ -24,21 +29,21 @@ unsafe extern "C" {
 	fn CGEventSetDoubleValueField(event: EventRef, field: u32, value: f64);
 	fn CGEventSetIntegerValueField(event: EventRef, field: u32, value: i64);
 	fn CGEventSourceCreate(state_id: i32) -> EventSourceRef;
-	fn CGRectMakeWithDictionaryRepresentation(dict: cf::DictionaryRef, rect: *mut CgRect) -> u8;
-	fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> cf::ArrayRef;
+	fn CGPreflightPostEventAccess() -> bool;
 }
 
 use core::ffi::c_void;
 use core::num::{NonZeroI64, NonZeroU8};
 use core::ptr;
 
+use jimisights_core::driver::AccessState;
 use jimisights_core::geometry::DisplayPoint;
 use jimisights_core::pointer::Action;
 use jimisights_core::protocol::Button;
-use jimisights_core::selection::{WindowCandidate, window_matches_point};
 
 use super::cf;
-use super::display::{CgPoint, CgRect, CgSize, cg_rect_to_display_rect};
+use super::display::CgPoint;
+use crate::log_error;
 
 const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.05_f32;
 const EVENT_FIELD_MOUSE_CLICK_STATE: u32 = 1_u32;
@@ -54,62 +59,67 @@ const EVENT_SOURCE_HID_SYSTEM_STATE: i32 = 1_i32;
 const EVENT_TAP_SESSION: u32 = 1_u32;
 const MOUSE_BUTTON_LEFT: u32 = 0_u32;
 const MOUSE_BUTTON_RIGHT: u32 = 1_u32;
-const WINDOW_LIST_EXCLUDE_DESKTOP: u32 = 16_u32;
-const WINDOW_LIST_ON_SCREEN_ONLY: u32 = 1_u32;
 
 type AxUiElementRef = *mut c_void;
 
 pub(super) struct EventDispatcher {
 	ax_frontmost: Option<cf::Owned>,
+	ax_raise: Option<cf::Owned>,
+	ax_role: Option<cf::Owned>,
+	ax_window: Option<cf::Owned>,
 	source: Option<cf::Owned>,
+	system_wide: Option<cf::Owned>,
 }
 
 impl EventDispatcher {
-	pub(super) fn dispatch(&self, action: Action) {
-		let (event_type, cg_button, point, click_count, pressure) = match action {
-			Action::None => return,
+	pub(super) fn dispatch(&self, action: Action) -> bool {
+		let (event_type, cg_button, point, click_count, pressure, fail_msg) = match action {
 			Action::FocusWindow { point } => {
-				if let Some(attr) = self.ax_frontmost.as_ref() {
-					focus_window_under(attr.as_ptr(), point);
-				}
-				return;
+				self.focus_window_at(point);
+				return true;
 			}
-			Action::Move { point } => (EVENT_MOUSE_MOVED, MOUSE_BUTTON_LEFT, point, None, 0.0_f64),
+			Action::Move { point } => (EVENT_MOUSE_MOVED, MOUSE_BUTTON_LEFT, point, None, None, None),
 			Action::Press {
 				button,
 				point,
 				click_count,
 			} => {
-				let (ev, btn) = match button {
-					Button::Primary => (EVENT_LEFT_MOUSE_DOWN, MOUSE_BUTTON_LEFT),
-					Button::Secondary => (EVENT_RIGHT_MOUSE_DOWN, MOUSE_BUTTON_RIGHT),
-				};
-				(ev, btn, point, Some(click_count), 1.0_f64)
+				let (ev, btn) = button_codes(button, EVENT_LEFT_MOUSE_DOWN, EVENT_RIGHT_MOUSE_DOWN);
+				(
+					ev,
+					btn,
+					point,
+					Some(click_count),
+					Some(1.0_f64),
+					Some(b"failed to synthesize mouse press event".as_slice()),
+				)
 			}
 			Action::Drag {
 				button,
 				point,
 				click_count,
 			} => {
-				let (ev, btn) = match button {
-					Button::Primary => (EVENT_LEFT_MOUSE_DRAGGED, MOUSE_BUTTON_LEFT),
-					Button::Secondary => (EVENT_RIGHT_MOUSE_DRAGGED, MOUSE_BUTTON_RIGHT),
-				};
-				(ev, btn, point, Some(click_count), 1.0_f64)
+				let (ev, btn) =
+					button_codes(button, EVENT_LEFT_MOUSE_DRAGGED, EVENT_RIGHT_MOUSE_DRAGGED);
+				(ev, btn, point, Some(click_count), Some(1.0_f64), None)
 			}
 			Action::Release {
 				button,
 				point,
 				click_count,
 			} => {
-				let (ev, btn) = match button {
-					Button::Primary => (EVENT_LEFT_MOUSE_UP, MOUSE_BUTTON_LEFT),
-					Button::Secondary => (EVENT_RIGHT_MOUSE_UP, MOUSE_BUTTON_RIGHT),
-				};
-				(ev, btn, point, Some(click_count), 0.0_f64)
+				let (ev, btn) = button_codes(button, EVENT_LEFT_MOUSE_UP, EVENT_RIGHT_MOUSE_UP);
+				(
+					ev,
+					btn,
+					point,
+					Some(click_count),
+					Some(0.0_f64),
+					Some(b"failed to synthesize mouse release event".as_slice()),
+				)
 			}
 		};
-		post_mouse_event(
+		let posted = post_mouse_event(
 			self.source_ptr(),
 			event_type,
 			cg_button,
@@ -117,15 +127,72 @@ impl EventDispatcher {
 			click_count,
 			pressure,
 		);
+		if !posted && let Some(msg) = fail_msg {
+			log_error(msg);
+		}
+		posted
 	}
 
-	#[expect(unsafe_code, reason = "Creates cached CoreGraphics HID event source")]
+	#[cold]
+	#[inline(never)]
+	#[expect(
+		clippy::cast_precision_loss,
+		unsafe_code,
+		reason = "Hit-tests AX element; DisplayPoint coordinates fit exact in f32"
+	)]
+	fn focus_window_at(&self, point: DisplayPoint) {
+		let Some(sw) = self.system_wide.as_ref() else {
+			return;
+		};
+		let mut element_raw: AxUiElementRef = ptr::null_mut();
+		let pos_x = point.coord_x() as f32;
+		let pos_y = point.coord_y() as f32;
+		// SAFETY: Queries system-wide Accessibility element at `(pos_x, pos_y)`.
+		let status = unsafe {
+			AXUIElementCopyElementAtPosition(sw.as_mut_ptr(), pos_x, pos_y, &raw mut element_raw)
+		};
+		if status != 0_i32 {
+			return;
+		}
+		let Some(element) = cf::Owned::new(element_raw.cast_const()) else {
+			return;
+		};
+		let el_ptr = element.as_mut_ptr();
+		set_ax_timeout(el_ptr);
+		let raised = if let (Some(ax_window), Some(ax_role), Some(ax_raise)) = (
+			self.ax_window.as_ref(),
+			self.ax_role.as_ref(),
+			self.ax_raise.as_ref(),
+		) {
+			raise_element_window(el_ptr, ax_window.as_ptr(), ax_role.as_ptr(), ax_raise.as_ptr())
+		} else {
+			false
+		};
+		if raised && let Some(ax_frontmost) = self.ax_frontmost.as_ref() {
+			activate_element_app(el_ptr, ax_frontmost.as_ptr());
+		}
+	}
+
+	#[expect(
+		unsafe_code,
+		reason = "Creates cached CoreGraphics HID event source and system-wide AX handle"
+	)]
 	pub(super) fn new() -> Self {
 		// SAFETY: Allocates one reusable CGEventSourceRef for the driver lifetime.
-		let raw = unsafe { CGEventSourceCreate(EVENT_SOURCE_HID_SYSTEM_STATE) };
+		let raw_source = unsafe { CGEventSourceCreate(EVENT_SOURCE_HID_SYSTEM_STATE) };
+		// SAFETY: Allocates one reusable system-wide AXUIElementRef for hit-testing.
+		let raw_sw = unsafe { AXUIElementCreateSystemWide() };
+		let system_wide = cf::Owned::new(raw_sw.cast_const());
+		if let Some(sw) = system_wide.as_ref() {
+			set_ax_timeout(sw.as_mut_ptr());
+		}
 		Self {
 			ax_frontmost: cf::string(b"AXFrontmost"),
-			source: cf::Owned::new(raw.cast_const()),
+			ax_raise: cf::string(b"AXRaise"),
+			ax_role: cf::string(b"AXRole"),
+			ax_window: cf::string(b"AXWindow"),
+			source: cf::Owned::new(raw_source.cast_const()),
+			system_wide,
 		}
 	}
 
@@ -140,75 +207,33 @@ impl EventDispatcher {
 type EventRef = *mut c_void;
 type EventSourceRef = *mut c_void;
 
-struct WindowKeys {
-	alpha: cf::StringRef,
-	bounds: cf::StringRef,
-	layer: cf::StringRef,
-	owner_pid: cf::StringRef,
-}
-
-impl WindowKeys {
-	#[expect(unsafe_code, reason = "Loads immutable CoreGraphics window key globals")]
-	fn load() -> Self {
-		// SAFETY: Immutable CoreGraphics global dictionary key constant.
-		let alpha = unsafe { kCGWindowAlpha };
-		// SAFETY: Immutable CoreGraphics global dictionary key constant.
-		let bounds = unsafe { kCGWindowBounds };
-		// SAFETY: Immutable CoreGraphics global dictionary key constant.
-		let layer = unsafe { kCGWindowLayer };
-		// SAFETY: Immutable CoreGraphics global dictionary key constant.
-		let owner_pid = unsafe { kCGWindowOwnerPID };
-		Self {
-			alpha,
-			bounds,
-			layer,
-			owner_pid,
-		}
-	}
-}
-
-#[cold]
-#[inline(never)]
 #[expect(
 	unsafe_code,
-	reason = "Queries window list and activates owning app via Accessibility"
+	reason = "Resolves owning PID of Accessibility element and activates its application"
 )]
-fn focus_window_under(ax_frontmost: cf::StringRef, point: DisplayPoint) {
-	let options = WINDOW_LIST_ON_SCREEN_ONLY | WINDOW_LIST_EXCLUDE_DESKTOP;
-	// SAFETY: Returns an owned CFArray of on-screen window info dictionaries.
-	let list_raw = unsafe { CGWindowListCopyWindowInfo(options, 0_u32) };
-	let Some(list) = cf::Owned::new(list_raw) else {
+fn activate_element_app(element: AxUiElementRef, ax_frontmost: cf::StringRef) {
+	let mut pid = 0_i32;
+	// SAFETY: Queries owning process identifier of valid AXUIElementRef.
+	if unsafe { AXUIElementGetPid(element, &raw mut pid) } != 0_i32 || pid <= 0_i32 {
+		return;
+	}
+	// SAFETY: Creates owned AXUIElementRef for the owning PID.
+	let app_raw = unsafe { AXUIElementCreateApplication(pid) };
+	let Some(app) = cf::Owned::new(app_raw.cast_const()) else {
 		return;
 	};
-	let keys = WindowKeys::load();
-	let count = cf::array_len(&list);
-	let mut idx = 0_isize;
-	while idx < count {
-		let entry = cf::array_get(&list, idx);
-		if let Some(candidate) = read_window_candidate(entry, &keys)
-			&& window_matches_point(candidate, point)
-		{
-			// SAFETY: Creates an owned AXUIElement for the owning PID.
-			let app = unsafe { AXUIElementCreateApplication(candidate.owner_pid) };
-			if let Some(app_guard) = cf::Owned::new(app.cast_const()) {
-				let app_ptr = app_guard.as_mut_ptr();
-				// SAFETY: Caps synchronous Accessibility Mach IPC timeout on hung target apps.
-				let _timeout_status =
-					unsafe { AXUIElementSetMessagingTimeout(app_ptr, AX_MESSAGING_TIMEOUT_SECS) };
-				let bool_true = cf::boolean_true();
-				// SAFETY: Brings the target application frontmost using valid CF handles.
-				let _status = unsafe { AXUIElementSetAttributeValue(app_ptr, ax_frontmost, bool_true) };
-			}
-			return;
-		}
-		idx = idx.saturating_add(1_isize);
-	}
+	let app_ptr = app.as_mut_ptr();
+	set_ax_timeout(app_ptr);
+	let bool_true = cf::boolean_true();
+	// SAFETY: Brings the target application frontmost using valid CF handles.
+	let _status = unsafe { AXUIElementSetAttributeValue(app_ptr, ax_frontmost, bool_true) };
 }
 
-#[expect(unsafe_code, reason = "Queries macOS TCC Accessibility trust status")]
-pub(super) fn is_accessibility_trusted() -> bool {
-	// SAFETY: Pure query against macOS TCC Accessibility trust state.
-	unsafe { AXIsProcessTrusted() != 0_u8 }
+const fn button_codes(button: Button, primary_ev: u32, secondary_ev: u32) -> (u32, u32) {
+	match button {
+		Button::Primary => (primary_ev, MOUSE_BUTTON_LEFT),
+		Button::Secondary => (secondary_ev, MOUSE_BUTTON_RIGHT),
+	}
 }
 
 #[expect(
@@ -217,17 +242,19 @@ pub(super) fn is_accessibility_trusted() -> bool {
 )]
 fn post_mouse_event(
 	source: EventSourceRef, event_type: u32, button: u32, point: DisplayPoint,
-	click_count: Option<NonZeroU8>, pressure: f64,
-) {
+	click_count: Option<NonZeroU8>, pressure: Option<f64>,
+) -> bool {
 	let cg_point = CgPoint(f64::from(point.coord_x()), f64::from(point.coord_y()));
 	// SAFETY: `source` is either a live cached CGEventSourceRef or null (accepted by CoreGraphics).
 	let event_raw = unsafe { CGEventCreateMouseEvent(source, event_type, cg_point, button) };
 	let Some(event) = cf::Owned::new(event_raw.cast_const()) else {
-		return;
+		return false;
 	};
 	let event_ptr = event.as_mut_ptr();
-	// SAFETY: `event_ptr` is a valid owned CGEventRef.
-	unsafe { CGEventSetDoubleValueField(event_ptr, EVENT_FIELD_MOUSE_PRESSURE, pressure) };
+	if let Some(val) = pressure {
+		// SAFETY: `event_ptr` is a valid owned CGEventRef.
+		unsafe { CGEventSetDoubleValueField(event_ptr, EVENT_FIELD_MOUSE_PRESSURE, val) };
+	}
 	if let Some(clicks) = click_count {
 		// SAFETY: `event_ptr` is a valid owned CGEventRef.
 		unsafe {
@@ -240,52 +267,70 @@ fn post_mouse_event(
 	}
 	// SAFETY: Posts the valid CGEventRef to the session event tap.
 	unsafe { CGEventPost(EVENT_TAP_SESSION, event_ptr) };
+	true
 }
 
 #[expect(
 	unsafe_code,
-	reason = "Reads CoreGraphics window metadata dictionary keys"
+	reason = "Queries macOS PostEvent and Accessibility TCC permission states"
 )]
-fn read_window_candidate(
-	entry: cf::DictionaryRef, keys: &WindowKeys,
-) -> Option<WindowCandidate> {
-	if entry.is_null() {
-		return None;
+pub(super) fn query_access() -> AccessState {
+	// SAFETY: Pure query against macOS CoreGraphics PostEvent permission.
+	let post_event = unsafe { CGPreflightPostEventAccess() };
+	// SAFETY: Pure query against macOS TCC Accessibility trust state.
+	let accessibility = unsafe { AXIsProcessTrusted() } != 0_u8;
+	AccessState {
+		post_event,
+		accessibility,
 	}
-	let owner_pid = cf::number_read_i32(cf::dictionary_get(entry, keys.owner_pid))?;
-	if owner_pid <= 0_i32 {
-		return None;
+}
+
+#[expect(
+	unsafe_code,
+	reason = "Reads AXWindow or AXRole attribute from Accessibility element and performs AXRaise"
+)]
+fn raise_element_window(
+	element: AxUiElementRef, ax_window: cf::StringRef, ax_role: cf::StringRef,
+	ax_raise: cf::StringRef,
+) -> bool {
+	let mut win_raw: cf::TypeRef = ptr::null();
+	// SAFETY: Queries AXWindow attribute from valid AXUIElementRef.
+	let status = unsafe { AXUIElementCopyAttributeValue(element, ax_window, &raw mut win_raw) };
+	if status == 0_i32
+		&& let Some(win) = cf::Owned::new(win_raw)
+	{
+		// SAFETY: Pure query returning the static AXUIElement type identifier.
+		let ax_type_id = unsafe { AXUIElementGetTypeID() };
+		if cf::type_id(win.as_ptr()) == ax_type_id {
+			set_ax_timeout(win.as_mut_ptr());
+			// SAFETY: Verified `win` is an AXUIElementRef before performing AXRaise.
+			let _raise_status = unsafe { AXUIElementPerformAction(win.as_mut_ptr(), ax_raise) };
+			return true;
+		}
 	}
-	let layer = cf::number_read_i32(cf::dictionary_get(entry, keys.layer))?;
-	if layer != 0_i32 {
-		return None;
+	let mut role_raw: cf::TypeRef = ptr::null();
+	// SAFETY: Queries AXRole attribute from valid AXUIElementRef.
+	let role_status =
+		unsafe { AXUIElementCopyAttributeValue(element, ax_role, &raw mut role_raw) };
+	if role_status != 0_i32 {
+		return false;
 	}
-	let alpha_positive = cf::number_f64(cf::dictionary_get(entry, keys.alpha))
-		.is_some_and(|val| val.is_finite() && val > 0.0_f64);
-	if !alpha_positive {
-		return None;
-	}
-	let bounds_dict = cf::dictionary_get(entry, keys.bounds);
-	if bounds_dict.is_null() {
-		return None;
-	}
-	let mut rect = CgRect {
-		origin: CgPoint(0.0_f64, 0.0_f64),
-		size: CgSize {
-			width: 0.0_f64,
-			height: 0.0_f64,
-		},
+	let Some(role) = cf::Owned::new(role_raw) else {
+		return false;
 	};
-	// SAFETY: Populates `rect` from the CoreGraphics bounds dictionary.
-	let ok = unsafe { CGRectMakeWithDictionaryRepresentation(bounds_dict, &raw mut rect) };
-	if ok == 0_u8 {
-		return None;
+	if cf::is_string(role.as_ptr()) && cf::equal(role.as_ptr(), ax_window) {
+		// SAFETY: Verified `element` itself has role AXWindow before performing AXRaise.
+		let _raise_status = unsafe { AXUIElementPerformAction(element, ax_raise) };
+		return true;
 	}
-	let bounds = cg_rect_to_display_rect(rect)?;
-	Some(WindowCandidate {
-		owner_pid,
-		layer,
-		alpha_positive,
-		bounds,
-	})
+	false
+}
+
+#[expect(
+	unsafe_code,
+	reason = "Caps synchronous Accessibility Mach IPC timeout on hung target apps"
+)]
+fn set_ax_timeout(element: AxUiElementRef) {
+	// SAFETY: `element` is a valid non-null AXUIElementRef.
+	let _timeout = unsafe { AXUIElementSetMessagingTimeout(element, AX_MESSAGING_TIMEOUT_SECS) };
 }

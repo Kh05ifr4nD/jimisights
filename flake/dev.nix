@@ -1,5 +1,6 @@
 {
   inputs,
+  jimisights,
   mkRustPackage,
   pkgs,
   rustFiles,
@@ -38,7 +39,10 @@ let
       // args
     );
 
-  verusCoreFiles = [ "crates/jimisights-core/src/*.rs" ];
+  verusCoreFiles = [
+    "crates/jimisights-core/src/*.rs"
+    "crates/jimisights-core/src/**/*.rs"
+  ];
   verusfmtWrapper = pkgs.writeShellApplication {
     name = "verusfmt-wrapper";
     runtimeInputs = [ verusfmt ];
@@ -139,6 +143,7 @@ in
       pname = "jimisights-clippy";
       src = clippySrc;
     };
+    package = jimisights;
     pre-commit = preCommit;
     verus = mkRustCheck {
       buildPhase = ''

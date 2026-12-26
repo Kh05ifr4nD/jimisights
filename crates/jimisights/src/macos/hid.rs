@@ -2,15 +2,12 @@
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
 	fn IOHIDDeviceGetProperty(device: DeviceRef, key: cf::StringRef) -> cf::TypeRef;
-	fn IOHIDDeviceRegisterInputReportCallback(
-		device: DeviceRef, report: *mut u8, report_length: isize, callback: Option<ReportCallback>,
-		context: *mut c_void,
-	);
 	fn IOHIDDeviceSetReport(
 		device: DeviceRef, report_type: u32, report_id: isize, report: *const u8,
 		report_length: isize,
 	) -> i32;
 	fn IOHIDManagerClose(manager: ManagerRef, options: u32) -> i32;
+	fn IOHIDManagerCopyDevices(manager: ManagerRef) -> cf::SetRef;
 	fn IOHIDManagerCreate(allocator: cf::AllocatorRef, options: u32) -> ManagerRef;
 	fn IOHIDManagerOpen(manager: ManagerRef, options: u32) -> i32;
 	fn IOHIDManagerRegisterDeviceMatchingCallback(
@@ -18,6 +15,9 @@ unsafe extern "C" {
 	);
 	fn IOHIDManagerRegisterDeviceRemovalCallback(
 		manager: ManagerRef, callback: Option<DeviceCallback>, context: *mut c_void,
+	);
+	fn IOHIDManagerRegisterInputReportCallback(
+		manager: ManagerRef, callback: Option<ReportCallback>, context: *mut c_void,
 	);
 	fn IOHIDManagerScheduleWithRunLoop(
 		manager: ManagerRef, run_loop: cf::RunLoopRef, run_loop_mode: cf::StringRef,
@@ -31,63 +31,37 @@ unsafe extern "C" {
 use core::ffi::c_void;
 use core::ptr;
 
+use jimisights_core::driver::ConfigReport;
 use jimisights_core::protocol::{
-	GESTURE_REPORT_ID, GestureParams, HID_DIGITIZER_USAGE_PAGE, HID_PRODUCT_ID, HID_VENDOR_ID,
-	InputMode, MODE_REPORT_ID, encode_gesture_report, encode_mode_report,
+	GESTURE_REPORT_ID, GestureParams, HID_DIGITIZER_USAGE_PAGE, HID_INPUT_REPORT_LEN_MAX,
+	HID_PRODUCT_ID, HID_VENDOR_ID, InputMode, MODE_REPORT_ID, TOUCH_REPORT_LEN,
+	encode_gesture_report, encode_mode_report,
 };
 
 use super::cf;
-use crate::write_stderr;
+use crate::log_error;
 
-const HID_INPUT_BUF_LEN: usize = 128_usize;
 const REPORT_TYPE_FEATURE: u32 = 2_u32;
 
 pub(super) type DeviceCallback = unsafe extern "C" fn(*mut c_void, i32, *mut c_void, DeviceRef);
 pub(super) type DeviceRef = *mut c_void;
 
-pub(super) struct HidInputBuffer([u8; HID_INPUT_BUF_LEN]);
-
-impl HidInputBuffer {
-	pub(super) const fn as_mut_ptr(&mut self) -> *mut u8 {
-		self.0.as_mut_ptr()
-	}
-
-	pub(super) const fn new() -> Self {
-		Self([0_u8; HID_INPUT_BUF_LEN])
-	}
-}
-
 pub(super) struct HidSession {
 	manager: cf::Owned,
 	run_loop: cf::RunLoopRef,
+	context: *mut c_void,
 	opened: bool,
-	unscheduled: bool,
 }
 
 impl HidSession {
-	#[expect(
-		unsafe_code,
-		reason = "Clears IOHIDManager callbacks and unschedules from run loop"
-	)]
-	pub(super) fn clear_callbacks(&mut self) {
-		if self.unscheduled {
-			return;
-		}
-		self.unscheduled = true;
-		let mgr = self.manager.as_mut_ptr();
-		// SAFETY: Clears device matching callback before tearing down driver state.
-		unsafe { IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, ptr::null_mut()) };
-		// SAFETY: Clears device removal callback before tearing down driver state.
-		unsafe { IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, ptr::null_mut()) };
-		let mode = cf::run_loop_default_mode();
-		// SAFETY: Unschedules HID manager from `self.run_loop` prior to close/release.
-		unsafe { IOHIDManagerUnscheduleFromRunLoop(mgr, self.run_loop, mode) };
+	pub(super) const fn manager_ptr(&self) -> ManagerRef {
+		self.manager.as_mut_ptr()
 	}
 
 	#[expect(unsafe_code, reason = "Creates, schedules, and opens IOHIDManager")]
 	pub(super) fn open(
 		run_loop: cf::RunLoopRef, on_match: DeviceCallback, on_remove: DeviceCallback,
-		context: *mut c_void,
+		on_report: ReportCallback, context: *mut c_void,
 	) -> Result<Self, &'static [u8]> {
 		let alloc = cf::allocator_default();
 		// SAFETY: Allocates an owned IOHIDManager using the default CoreFoundation allocator.
@@ -103,14 +77,16 @@ impl HidSession {
 		unsafe { IOHIDManagerRegisterDeviceMatchingCallback(mgr, Some(on_match), context) };
 		// SAFETY: Registers device removal callback with live context pointer.
 		unsafe { IOHIDManagerRegisterDeviceRemovalCallback(mgr, Some(on_remove), context) };
+		// SAFETY: Registers manager-level input report callback with live context pointer.
+		unsafe { IOHIDManagerRegisterInputReportCallback(mgr, Some(on_report), context) };
 		let mode = cf::run_loop_default_mode();
 		// SAFETY: Schedules `mgr` on `run_loop` in default mode.
 		unsafe { IOHIDManagerScheduleWithRunLoop(mgr, run_loop, mode) };
 		let mut session = Self {
 			manager,
 			run_loop,
+			context,
 			opened: false,
-			unscheduled: false,
 		};
 		// SAFETY: Opens the configured HID manager; Drop cleans up on failure.
 		let status = unsafe { IOHIDManagerOpen(mgr, 0_u32) };
@@ -123,36 +99,48 @@ impl HidSession {
 }
 
 impl Drop for HidSession {
-	#[expect(unsafe_code, reason = "Closes IOHIDManager cleanly during teardown")]
+	#[expect(
+		unsafe_code,
+		reason = "Symmetrically clears IOHIDManager callbacks, unschedules, and closes cleanly"
+	)]
 	fn drop(&mut self) {
-		self.clear_callbacks();
+		let mgr = self.manager.as_mut_ptr();
+		// SAFETY: Symmetrically unregisters manager input report callback using original `context`.
+		unsafe { IOHIDManagerRegisterInputReportCallback(mgr, None, self.context) };
+		// SAFETY: Symmetrically unregisters device matching callback using original `context`.
+		unsafe { IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, self.context) };
+		// SAFETY: Symmetrically unregisters device removal callback using original `context`.
+		unsafe { IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, self.context) };
+		let mode = cf::run_loop_default_mode();
+		// SAFETY: Unschedules HID manager from `self.run_loop` prior to close/release.
+		unsafe { IOHIDManagerUnscheduleFromRunLoop(mgr, self.run_loop, mode) };
 		if self.opened {
-			let mgr = self.manager.as_mut_ptr();
 			// SAFETY: Closes the open HID manager before `self.manager` invokes `CFRelease`.
 			let _status = unsafe { IOHIDManagerClose(mgr, 0_u32) };
 		}
 	}
 }
 
-type ManagerRef = *mut c_void;
+pub(super) type ManagerRef = *mut c_void;
 pub(super) type ReportCallback =
 	unsafe extern "C" fn(*mut c_void, i32, *mut c_void, u32, u32, *mut u8, isize);
 
-pub(super) fn bind_device(
-	current: &mut DeviceRef, next: DeviceRef, input_buf: *mut u8, callback: ReportCallback,
-	context: *mut c_void,
-) -> bool {
-	if next.is_null() || input_buf.is_null() {
-		return false;
+pub(super) enum ScannedDevices {
+	Ambiguous,
+	Empty,
+	Sole(cf::Owned),
+}
+
+#[expect(
+	unsafe_code,
+	reason = "Copies authoritative CFSet of currently matched HID devices"
+)]
+fn copy_devices(manager: ManagerRef) -> Option<cf::Owned> {
+	if manager.is_null() {
+		return None;
 	}
-	if !validate_input_report_size(next) {
-		write_stderr(b"jimisights: HID max input report size exceeds buffer\n");
-		return false;
-	}
-	set_input_callback(*current, input_buf, None, ptr::null_mut());
-	*current = next;
-	set_input_callback(next, input_buf, Some(callback), context);
-	true
+	// SAFETY: `manager` is a live `IOHIDManagerRef`; returns an owned `CFSetRef` or null.
+	cf::Owned::new(unsafe { IOHIDManagerCopyDevices(manager) })
 }
 
 fn create_matching_dict() -> Option<cf::Owned> {
@@ -167,106 +155,103 @@ fn create_matching_dict() -> Option<cf::Owned> {
 	cf::dictionary_create(&keys, &values)
 }
 
-#[cold]
-#[inline(never)]
-pub(super) fn send_gesture_report(device: DeviceRef, params: GestureParams) {
-	if device.is_null() {
-		return;
-	}
-	let report = encode_gesture_report(params);
-	#[expect(
-		unsafe_code,
-		reason = "Sends 64-byte gesture feature report over IOKit HID"
-	)]
-	// SAFETY: Sends the 64-byte feature report `0x1C` to the matched HID device.
-	let status = unsafe {
-		IOHIDDeviceSetReport(
-			device,
-			REPORT_TYPE_FEATURE,
-			isize::from(GESTURE_REPORT_ID),
-			report.as_ptr(),
-			isize::try_from(report.len()).unwrap_or(64_isize),
-		)
-	};
-	if status != 0_i32 {
-		write_stderr(b"jimisights: failed to send gesture parameters\n");
-	}
-}
-
-#[cold]
-#[inline(never)]
-pub(super) fn send_mode_report(device: DeviceRef, mode: InputMode) {
-	if device.is_null() {
-		return;
-	}
-	let report = encode_mode_report(mode);
-	#[expect(
-		unsafe_code,
-		reason = "Sends 3-byte input mode feature report over IOKit HID"
-	)]
-	// SAFETY: Sends the 3-byte feature report `0x21` to the matched HID device.
-	let status = unsafe {
-		IOHIDDeviceSetReport(
-			device,
-			REPORT_TYPE_FEATURE,
-			isize::from(MODE_REPORT_ID),
-			report.as_ptr(),
-			isize::try_from(report.len()).unwrap_or(3_isize),
-		)
-	};
-	if status != 0_i32 {
-		write_stderr(b"jimisights: failed to switch input mode\n");
-	}
-}
-
-#[expect(
-	unsafe_code,
-	reason = "Registers or clears IOHIDDevice input report callback"
-)]
-fn set_input_callback(
-	device: DeviceRef, input_buf: *mut u8, callback: Option<ReportCallback>, context: *mut c_void,
-) {
-	if device.is_null() || input_buf.is_null() {
-		return;
-	}
-	// SAFETY: Registers or clears `callback` on `device` using disjoint `HidInputBuffer`.
-	unsafe {
-		IOHIDDeviceRegisterInputReportCallback(
-			device,
-			input_buf,
-			isize::try_from(HID_INPUT_BUF_LEN).unwrap_or(128_isize),
-			callback,
-			context,
-		);
-	}
-}
-
-pub(super) fn unbind_device(
-	current: &mut DeviceRef, removed: DeviceRef, input_buf: *mut u8,
-) -> bool {
-	set_input_callback(removed, input_buf, None, ptr::null_mut());
-	if *current == removed {
-		*current = ptr::null_mut();
-		return true;
-	}
-	false
-}
-
 #[expect(
 	unsafe_code,
 	reason = "Queries kIOHIDMaxInputReportSizeKey from IOHIDDevice"
 )]
-fn validate_input_report_size(device: DeviceRef) -> bool {
+fn device_report_size_ok(device: DeviceRef) -> bool {
+	if device.is_null() {
+		return false;
+	}
 	let Some(key) = cf::string(b"MaxInputReportSize") else {
-		return true;
+		return false;
 	};
 	// SAFETY: Queries borrowed property from valid matched IOHIDDeviceRef.
 	let prop = unsafe { IOHIDDeviceGetProperty(device, key.as_ptr()) };
 	let Some(max_size) = cf::number_read_i32(prop) else {
-		return true;
+		return false;
 	};
 	let Ok(size_usize) = usize::try_from(max_size) else {
-		return true;
+		return false;
 	};
-	size_usize.saturating_add(1_usize) <= HID_INPUT_BUF_LEN
+	(TOUCH_REPORT_LEN..=HID_INPUT_REPORT_LEN_MAX).contains(&size_usize)
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn scan_devices(manager: ManagerRef, failed_open: *const c_void) -> ScannedDevices {
+	let Some(set) = copy_devices(manager) else {
+		return ScannedDevices::Empty;
+	};
+	let count = cf::set_count(&set);
+	if count <= 0_isize {
+		return ScannedDevices::Empty;
+	}
+	if count >= 2_isize {
+		return ScannedDevices::Ambiguous;
+	}
+	let mut sole_raw: cf::TypeRef = ptr::null();
+	cf::set_apply(&set, |dev| {
+		if sole_raw.is_null() {
+			sole_raw = dev;
+		}
+	});
+	if sole_raw.is_null()
+		|| sole_raw == failed_open
+		|| !device_report_size_ok(sole_raw.cast_mut())
+	{
+		return ScannedDevices::Empty;
+	}
+	cf::Owned::retain(sole_raw).map_or(ScannedDevices::Empty, ScannedDevices::Sole)
+}
+
+pub(super) fn send_config_report(device: DeviceRef, report: ConfigReport) -> bool {
+	match report {
+		ConfigReport::Mode(mode) => send_mode_report(device, mode),
+		ConfigReport::Gesture(params) => send_gesture_report(device, params),
+	}
+}
+
+#[cold]
+#[inline(never)]
+#[expect(unsafe_code, reason = "Sends HID feature report over IOKit HID")]
+fn send_feature_report(
+	device: DeviceRef, report_id: u8, bytes: &[u8], error_msg: &[u8],
+) -> bool {
+	if device.is_null() {
+		return false;
+	}
+	let Ok(len) = isize::try_from(bytes.len()) else {
+		return false;
+	};
+	// SAFETY: `bytes.as_ptr()` is valid for `len` bytes for the feature report write.
+	let status = unsafe {
+		IOHIDDeviceSetReport(
+			device,
+			REPORT_TYPE_FEATURE,
+			isize::from(report_id),
+			bytes.as_ptr(),
+			len,
+		)
+	};
+	if status != 0_i32 {
+		log_error(error_msg);
+		return false;
+	}
+	true
+}
+
+fn send_gesture_report(device: DeviceRef, params: GestureParams) -> bool {
+	let report = encode_gesture_report(params);
+	send_feature_report(
+		device,
+		GESTURE_REPORT_ID,
+		&report,
+		b"failed to send gesture parameters",
+	)
+}
+
+fn send_mode_report(device: DeviceRef, mode: InputMode) -> bool {
+	let report = encode_mode_report(mode);
+	send_feature_report(device, MODE_REPORT_ID, &report, b"failed to switch input mode")
 }
